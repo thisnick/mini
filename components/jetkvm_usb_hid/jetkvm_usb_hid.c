@@ -396,9 +396,11 @@ static const uint8_t s_wake_report_descriptor[] = {
 #define OS_SERVICES_INTERFACE_PROTOCOL 0x01U
 #define OS_SERVICES_DESC_LEN TUD_VENDOR_DESC_LEN
 
+/* The keyboard, both mice (the iPad mode's has the wheel) and the wake
+ * device, and the other functions. */
 #define CONFIG_DESCRIPTOR_MAX_LENGTH \
     (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + \
-     (2U * TUD_HID_DESC_LEN) + TUD_MSC_DESC_LEN + JETKVM_USB_AUDIO_DESC_LEN(2) + \
+     (3U * TUD_HID_DESC_LEN) + TUD_MSC_DESC_LEN + JETKVM_USB_AUDIO_DESC_LEN(2) + \
      JETKVM_USB_CAMERA_DESC_LEN + OS_SERVICES_DESC_LEN)
 #define USB_STRING_STORAGE_CAPACITY \
     (JETKVM_USB_HID_USB_STRING_MAX_LENGTH + 1U)
@@ -421,6 +423,10 @@ typedef struct {
     /* iConfiguration: STRING_CONFIGURATION, or 0 for an empty string. */
     uint8_t configuration_string;
     bool pen;
+    /* The iPad mode (JETKVM_USB_HID_POINTER_HYBRID), and its relative mouse,
+     * which has the wheel: hybrid_wheel_mouse_fits(). */
+    bool hybrid;
+    bool hybrid_wheel_mouse;
     bool mass_storage;
     uint8_t mass_storage_string;
     /* The audio function has the speaker stream (`audio`), the microphone
@@ -1301,6 +1307,30 @@ static void layout_functions(hid_descriptor_bank_t *bank)
     }
 }
 
+/* iPadOS scrolls for the wheel of a relative mouse, and only now and then for
+ * the absolute mouse's, so the iPad mode adds the relative mouse for the
+ * wheel. It has an IN endpoint of its own, and the camera takes one that no
+ * other function uses (camera_in_endpoint). With the keyboard, mass storage,
+ * the microphone and OS Services on as well, there is no endpoint for both,
+ * and the camera keeps its own. */
+static bool hybrid_wheel_mouse_fits(
+    const jetkvm_usb_hid_descriptor_configuration_t *configuration)
+{
+    if (!configuration->absolute_mouse || configuration->relative_mouse) {
+        return false;
+    }
+    if (!configuration->camera) {
+        return true;
+    }
+    /* The absolute mouse, the relative mouse and the wake device. */
+    const unsigned in_endpoints =
+        3U + (configuration->keyboard ? 1U : 0U) +
+        (configuration->mass_storage ? 1U : 0U) +
+        (configuration->microphone ? 1U : 0U) +
+        (configuration->os_services ? 1U : 0U);
+    return in_endpoints < ENDPOINT_IN_LAST;
+}
+
 static esp_err_t build_descriptor_bank(
     hid_descriptor_bank_t *bank,
     const jetkvm_usb_hid_descriptor_configuration_t *requested)
@@ -1381,10 +1411,15 @@ static esp_err_t build_descriptor_bank(
             STRING_CONFIGURATION : 0U;
 
     bank->pen = s_pointer_type == JETKVM_USB_HID_POINTER_PEN;
+    bank->hybrid = s_pointer_type == JETKVM_USB_HID_POINTER_HYBRID;
+    bank->hybrid_wheel_mouse =
+        bank->hybrid && hybrid_wheel_mouse_fits(configuration);
     bank->configuration_length = TUD_CONFIG_DESC_LEN;
     for (hid_function_t function = HID_FUNCTION_KEYBOARD;
          function < HID_FUNCTION_COUNT; ++function) {
-        if (!descriptor_function_enabled(configuration, function)) {
+        if (!descriptor_function_enabled(configuration, function) &&
+            !(bank->hybrid_wheel_mouse &&
+              function == HID_FUNCTION_RELATIVE_MOUSE)) {
             continue;
         }
         const uint8_t index = bank->interface_count++;
@@ -1635,6 +1670,27 @@ jetkvm_usb_hid_pointer_type_t jetkvm_usb_hid_get_pointer_type(void)
     const jetkvm_usb_hid_pointer_type_t type = s_pointer_type;
     portEXIT_CRITICAL(&s_state_lock);
     return type;
+}
+
+/* The iPad mode follows the device the host has, as the pen does: a change
+ * of mode adds or removes the relative mouse, at the reconnect. */
+static bool hybrid_active(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const bool hybrid = s_descriptor_bank_ready &&
+                        s_descriptor_banks[s_active_descriptor_bank].hybrid;
+    portEXIT_CRITICAL(&s_state_lock);
+    return hybrid;
+}
+
+static bool hybrid_wheel_mouse_active(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const bool wheel_mouse =
+        s_descriptor_bank_ready &&
+        s_descriptor_banks[s_active_descriptor_bank].hybrid_wheel_mouse;
+    portEXIT_CRITICAL(&s_state_lock);
+    return wheel_mouse;
 }
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
@@ -3324,6 +3380,38 @@ static esp_err_t pen_leave_locked(uint8_t instance,
         ESP_OK : queue_pen_locked(instance, 0U, pen.x, pen.y, deadline);
 }
 
+/* The hybrid's buttons go out after its position, on the same endpoint, so
+ * that a press is at its position and a release ends where the drag ended.
+ * Without the position, a held button is still released. The caller owns
+ * s_report_mutex[instance]. */
+static esp_err_t hybrid_buttons_locked(uint8_t instance, uint8_t buttons,
+                                       bool positioned,
+                                       const report_deadline_t *deadline)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const uint8_t held = s_ctx.absolute_relative_buttons;
+    portEXIT_CRITICAL(&s_state_lock);
+    const uint8_t wanted = positioned ? buttons : buttons & held;
+    if (wanted == held) {
+        return ESP_OK;
+    }
+    report_deadline_t release_deadline;
+    if (!positioned) {
+        report_deadline_start(&release_deadline);
+        deadline = &release_deadline;
+    }
+    const absolute_relative_report_t report = {.buttons = wanted};
+    const esp_err_t error = queue_report_locked(
+        instance, ABSOLUTE_REPORT_ID_RELATIVE, &report, sizeof(report),
+        deadline);
+    if (error == ESP_OK) {
+        portENTER_CRITICAL(&s_state_lock);
+        s_ctx.absolute_relative_buttons = wanted;
+        portEXIT_CRITICAL(&s_state_lock);
+    }
+    return error;
+}
+
 esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
                                                int32_t y,
                                                uint8_t buttons)
@@ -3335,8 +3423,9 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
         return ESP_ERR_NOT_SUPPORTED;
     }
 
+    const bool hybrid = hybrid_active();
     absolute_pointer_report_t report = {
-        .buttons = buttons & 0x1fU,
+        .buttons = hybrid ? 0U : buttons & 0x1fU,
         .x = (uint16_t)clamp_absolute_coordinate(x),
         .y = (uint16_t)clamp_absolute_coordinate(y),
     };
@@ -3346,7 +3435,9 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
         record_error(error);
         return error;
     }
-    error = release_absolute_relative_buttons_locked(instance, &deadline);
+    /* The hybrid keeps its buttons on the relative pointer report. */
+    error = hybrid ? ESP_OK :
+        release_absolute_relative_buttons_locked(instance, &deadline);
     if (error == ESP_OK) {
         error = pen_active() ?
             pen_report(instance, report.buttons, report.x, report.y,
@@ -3359,6 +3450,11 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
         s_ctx.absolute_pointer = report;
         s_ctx.absolute_relative_active = false;
         portEXIT_CRITICAL(&s_state_lock);
+    }
+    if (hybrid) {
+        const esp_err_t button_error = hybrid_buttons_locked(
+            instance, buttons & 0x1fU, error == ESP_OK, &deadline);
+        error = error == ESP_OK ? button_error : error;
     }
     xSemaphoreGive(s_report_mutex[instance]);
     if (error != ESP_OK) {
@@ -3433,6 +3529,17 @@ esp_err_t jetkvm_usb_hid_absolute_wheel_report(int8_t wheel_y,
     if (wheel_y == 0 && wheel_x == 0) {
         return ESP_OK;
     }
+    if (hybrid_wheel_mouse_active()) {
+        /* The iPad mode's relative mouse has only the wheel: its buttons stay
+         * up, and the absolute mouse has the buttons. */
+        const uint8_t wheel_instance =
+            active_instance_for_function(HID_FUNCTION_RELATIVE_MOUSE);
+        const relative_mouse_report_t wheel = {
+            .wheel_y = wheel_y,
+            .wheel_x = wheel_x,
+        };
+        return send_report(wheel_instance, 0, &wheel, sizeof(wheel));
+    }
     const absolute_wheel_report_t report = {
         .wheel_y = wheel_y,
         .wheel_x = wheel_x,
@@ -3476,7 +3583,7 @@ esp_err_t jetkvm_usb_hid_mouse_move(int8_t dx, int8_t dy)
         return jetkvm_usb_hid_absolute_mouse_report(
             (int32_t)pointer.x + (int32_t)dx * ABSOLUTE_MOVE_STEP,
             (int32_t)pointer.y + (int32_t)dy * ABSOLUTE_MOVE_STEP,
-            pointer.buttons);
+            hybrid_active() ? relative_buttons : pointer.buttons);
     }
     if (active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE)) {
         portENTER_CRITICAL(&s_state_lock);
@@ -3496,7 +3603,10 @@ esp_err_t jetkvm_usb_hid_relative_mouse_report(int8_t dx,
 {
     const uint8_t instance =
         active_instance_for_function(HID_FUNCTION_RELATIVE_MOUSE);
-    if (instance == JETKVM_USB_HID_INTERFACE_DISABLED) {
+    /* The iPad mode's relative mouse has only the wheel; its buttons and
+     * movement go on the absolute mouse's relative pointer report. */
+    if (instance == JETKVM_USB_HID_INTERFACE_DISABLED ||
+        hybrid_wheel_mouse_active()) {
         return absolute_relative_report(dx, dy, buttons);
     }
 

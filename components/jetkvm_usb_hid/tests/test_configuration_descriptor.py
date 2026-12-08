@@ -2,7 +2,9 @@
 """Build the configuration descriptor of every USB device combination with at
 most one mouse with the production descriptor builder and TinyUSB's macros,
 then parse it. With the pen pointer type, only the absolute mouse's interface
-protocol and report descriptor length change."""
+protocol and report descriptor length change. The iPad's (hybrid) adds the
+relative mouse after the absolute mouse, unless the camera would have no IN
+endpoint."""
 from itertools import product
 from pathlib import Path
 import re
@@ -71,10 +73,13 @@ static void print_hex(const uint8_t *bytes, size_t length)
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; ++i) {
-        /* "p" before the devices: the pen. */
+        /* "p" before the devices: the pen; "h": the iPad's hybrid. */
         const bool pen = argv[i][0] == 'p';
-        s_pointer_type = pen ? JETKVM_USB_HID_POINTER_PEN : JETKVM_USB_HID_POINTER_MOUSE;
-        const unsigned devices = (unsigned)atoi(argv[i] + pen);
+        const bool hybrid = argv[i][0] == 'h';
+        s_pointer_type = pen ? JETKVM_USB_HID_POINTER_PEN :
+                         hybrid ? JETKVM_USB_HID_POINTER_HYBRID :
+                                  JETKVM_USB_HID_POINTER_MOUSE;
+        const unsigned devices = (unsigned)atoi(argv[i] + (pen || hybrid));
         const jetkvm_usb_hid_descriptor_configuration_t configuration = {
             .vendor_id = 0x1d6b,
             .product_id = 0x0104,
@@ -92,7 +97,7 @@ int main(int argc, char **argv)
             .os_services = devices & 128U,
         };
         const esp_err_t error = build_descriptor_bank(&s_bank, &configuration);
-        printf("%s%u %d", pen ? "p" : "", devices, error);
+        printf("%s%u %d", pen ? "p" : hybrid ? "h" : "", devices, error);
         if (error == ESP_OK) {
             print_hex(s_bank.full_speed_configuration, s_bank.configuration_length);
             print_hex(s_bank.high_speed_configuration, s_bank.configuration_length);
@@ -187,7 +192,8 @@ with tempfile.TemporaryDirectory() as directory:
             "copy_usb_string", "descriptor_function_enabled",
             "descriptor_length_for_function", "append_hid_function_descriptor",
             "build_configuration_descriptor", "camera_in_endpoint",
-            "layout_functions", "build_descriptor_bank"))
+            "layout_functions", "hybrid_wheel_mouse_fits",
+            "build_descriptor_bank"))
     )
     (path / "test.c").write_text(PREFIX + production + MAIN)
     subprocess.run([
@@ -206,6 +212,8 @@ with tempfile.TemporaryDirectory() as directory:
         check=True, capture_output=True, text=True)
     pens = subprocess.run([str(path / "test")] + ["p" + str(i) for i in valid],
                           check=True, capture_output=True, text=True)
+    hybrids = subprocess.run([str(path / "test")] + ["h" + str(i) for i in valid],
+                             check=True, capture_output=True, text=True)
 
 built = {}
 configurations = {}
@@ -243,10 +251,68 @@ for line in pens.stdout.splitlines():
         pen_lengths.add(pen_hid[7] | pen_hid[8] << 8)
 assert len(pen_lengths) == 1, pen_lengths
 
+
+
+def hid_interfaces(data):
+    """(protocol, report descriptor length, IN endpoint) of each HID
+    interface, in order."""
+    interfaces = []
+    hid = False
+    for descriptor in descriptors(data):
+        kind = descriptor[1]
+        if kind == 0x04:
+            hid = descriptor[5] == 3 and descriptor[3] == 0
+            if hid:
+                interfaces.append([descriptor[7], None, None])
+        elif hid and kind == 0x21:
+            interfaces[-1][1] = descriptor[7] | descriptor[8] << 8
+        elif hid and kind == 0x05 and descriptor[2] & 0x80:
+            interfaces[-1][2] = descriptor[2]
+    return [tuple(interface) for interface in interfaces]
+
+
+def in_endpoints(devices):
+    """The IN endpoints with the iPad's relative mouse: both mice, the wake
+    device and the others but the camera and the speaker."""
+    return 3 + sum(bool(devices & 1 << i) for i in (0, 3, 5, 7))
+
+
+no_room = []
+for line in hybrids.stdout.splitlines():
+    fields = line.split()
+    devices, error = int(fields[0][1:]), int(fields[1])
+    name = "hybrid " + str(devices)
+    assert fields[0][0] == "h" and error == 0, (name, error)
+    full, high = map(bytes.fromhex, fields[2:4])
+    for mouse, hybrid, high_speed in zip(configurations[devices], (full, high),
+                                         (False, True)):
+        _, in_numbers = check(name, hybrid, high_speed)
+        if not devices & 2 or devices & 64 and in_endpoints(devices) > 6:
+            assert hybrid == mouse, name
+            continue
+        # The relative mouse's interface, as in the relative mouse's
+        # configuration, is added after the absolute mouse's.
+        relative = hid_interfaces(configurations[devices & ~2 | 4][high_speed])
+        (wheel_mouse,) = [interface for interface in relative
+                          if interface[2] == 0x83]
+        assert wheel_mouse[0] == 2, name
+        assert hid_interfaces(hybrid) == sorted(
+            hid_interfaces(mouse) + [wheel_mouse], key=lambda i: i[2]), name
+        assert hybrid[4] == mouse[4] + 1, name
+        assert len(hybrid) == len(mouse) + 9 + 9 + 7, name
+        # IN endpoint 3, which the camera takes when it is free.
+        assert 3 in in_numbers and len(in_numbers) == len(built[devices]) + 1, name
+    if devices & 2 and devices & 64 and in_endpoints(devices) > 6:
+        no_room.append(devices)
+# The camera keeps its endpoint with the keyboard, mass storage, the
+# microphone and OS Services, with the speaker or without it.
+assert no_room == [1 | 2 | 8 | 32 | 64 | 128, 1 | 2 | 8 | 16 | 32 | 64 | 128], no_room
+
 assert sorted(built) == valid
 refused = [line.split() for line in both_mice.stdout.splitlines()]
 assert len(refused) == 64 and all(fields == [fields[0], str(0x106)] for fields in refused), refused
 assert max(len(numbers) for numbers in built.values()) == 7
 print(f"Configuration descriptors: all {len(built)} combinations with at most "
       f"one mouse parse, the {len(refused)} with both are refused, and the pen "
-      f"changes the absolute mouse's interface alone: PASS")
+      f"changes the absolute mouse's interface alone, and the iPad's hybrid adds the "
+      f"relative mouse where the camera keeps an endpoint: PASS")

@@ -64,6 +64,8 @@ static uint8_t active_instance_for_function(hid_function_t function)
     return function == HID_FUNCTION_RELATIVE_MOUSE
         ? 1U : JETKVM_USB_HID_INTERFACE_DISABLED;
 }
+/* The relative mouse of the relative mouse mode, not the iPad mode's. */
+static bool hybrid_wheel_mouse_active(void) { return false; }
 static esp_err_t lock_instance(uint8_t instance, report_deadline_t *deadline)
 {
     (void)instance;

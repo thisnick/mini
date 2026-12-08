@@ -26,7 +26,7 @@ static const char *TAG = "jetkvm_pointer";
 static bool s_pending;
 
 /* The RPC names, by jetkvm_usb_hid_pointer_type_t, which is the stored value. */
-static const char *const s_names[] = {"mouse", "pen"};
+static const char *const s_names[] = {"mouse", "pen", "hybrid"};
 #define POINTER_TYPES (sizeof(s_names) / sizeof(s_names[0]))
 
 static esp_err_t load(uint8_t *type)
@@ -70,7 +70,7 @@ static const char *rpc_set(const char *name, void *ctx)
         type++;
     }
     if (type == POINTER_TYPES) {
-        return "type must be mouse or pen";
+        return "type must be mouse, pen or hybrid";
     }
     const jetkvm_usb_hid_pointer_type_t previous = jetkvm_usb_hid_get_pointer_type();
     if (type == (uint8_t)previous && !s_pending) {
@@ -84,7 +84,8 @@ static const char *rpc_set(const char *name, void *ctx)
         }
         jetkvm_usb_hid_set_pointer_type((jetkvm_usb_hid_pointer_type_t)type);
     }
-    /* The pen has its own descriptor, so USB has to reconnect. */
+    /* The pen has its own descriptor and the iPad mode adds a relative
+     * mouse, so each change of type reconnects USB. */
     s_pending = true;
     /* After the switch: a button pressed before it is released, and a report
      * after it has the new type. The old descriptor stays until the
