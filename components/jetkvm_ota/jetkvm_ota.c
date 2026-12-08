@@ -480,6 +480,10 @@ static const char *const KEYSERVERS[] = {
     JETKVM_OTA_KEYSERVER_UBUNTU,
 };
 #define KEYSERVER_COUNT (sizeof(KEYSERVERS) / sizeof(KEYSERVERS[0]))
+/* Where the fork's firmware key is fetched. */
+static const char *const FIRMWARE_KEYSERVERS[] = {
+    JETKVM_OTA_FIRMWARE_KEYSERVER,
+};
 
 /* The signing keys of the release key with this fingerprint into keys, from
  * s_ota.release_keys, which the keyservers fill at most once in 24 hours.
@@ -535,14 +539,15 @@ const char *jetkvm_ota_release_signing_keys(
                              KEYSERVER_COUNT, stopped, keys, count, error);
 }
 
-/* The signing keys of the release key into s_ota.signing_keys, for the
- * image that the OTA task installs. */
+/* The signing keys of the fork's firmware key into s_ota.signing_keys, for
+ * the image that the OTA task installs. */
 static const char *fetch_release_keys(const char *update_api_url,
                                       char error[JETKVM_OTA_SIGNATURE_ERROR_MAX])
 {
-    const char *fingerprint = JETKVM_OTA_RELEASE_KEY_FINGERPRINT;
-    const char *const *keyservers = KEYSERVERS;
-    size_t keyserver_count = KEYSERVER_COUNT;
+    const char *fingerprint = JETKVM_OTA_FIRMWARE_KEY_FINGERPRINT;
+    const char *const *keyservers = FIRMWARE_KEYSERVERS;
+    size_t keyserver_count =
+        sizeof(FIRMWARE_KEYSERVERS) / sizeof(FIRMWARE_KEYSERVERS[0]);
 #if JETKVM_MOCK_CLOUD
     char stand_in[JETKVM_OTA_API_URL_CAPACITY + 16U];
     const char *stand_in_list[1] = {stand_in};
