@@ -1,0 +1,129 @@
+# Builds a signed firmware release of this fork once the tests pass on main,
+# publishes it as a GitHub release, and replaces the updates branch: the
+# update feed a Mini reads (tools/fork/README.md). Run it by hand to release
+# the tip of main again.
+#
+# Needs the RELEASE_SIGNING_KEY secret (tools/fork/make_signing_key.sh).
+name: fork-release
+
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+env:
+  FEED_URL: https://raw.githubusercontent.com/${{ github.repository }}/updates
+
+jobs:
+  release:
+    name: Release
+    # Only Tests of a push to this repository's main, not of a pull request
+    # from a branch that is also called main.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Name the version
+        id: version
+        shell: bash
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          existing=$(git tag --points-at HEAD -l 'fork-release/*')
+          if [ -n "$existing" ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "$sha is already released as $existing"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags https://github.com/jetkvm/mini \
+            '+refs/tags/release/*:refs/tags/release/*' '+main:refs/remotes/upstream/main'
+          # The next patch after the newest upstream release in this history,
+          # then a timestamp, so that each build sorts above the one before:
+          # 0.5.25-fork.202612081530. A Mini checks the signature of every
+          # version as long as its include-prerelease setting is off.
+          base=$(git tag --merged HEAD -l 'release/*' | sed 's|^release/||' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          [ -n "$base" ] || { echo "::error::no upstream release tag in this history"; exit 1; }
+          IFS=. read -r major minor patch <<< "$base"
+          version="$major.$minor.$((patch + 1))-fork.$(date -u +%Y%m%d%H%M)"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $sha as $version"
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.skip != 'true'
+        with:
+          node-version: 22.21.1
+          cache: npm
+          cache-dependency-path: frontend/jetkvm-ui/package-lock.json
+
+      - name: Import the signing key
+        if: steps.version.outputs.skip != 'true'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error::the RELEASE_SIGNING_KEY secret is not set; run tools/fork/make_signing_key.sh"
+            exit 1
+          fi
+          printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --quiet --import
+
+      - name: Build, check and sign
+        if: steps.version.outputs.skip != 'true'
+        run: tools/fork/build_release.sh "${{ steps.version.outputs.version }}" "$FEED_URL" "$RUNNER_TEMP/release"
+
+      - name: Publish the GitHub release
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BASE: ${{ steps.version.outputs.base }}
+          SHA: ${{ steps.version.outputs.sha }}
+        shell: bash
+        run: |
+          upstream=$(git merge-base HEAD upstream/main)
+          {
+            echo "Firmware for the JetKVM Mini W (jetkvm-mini-wireless), built from $SHA."
+            echo
+            echo "Based on jetkvm/mini@${upstream:0:7}, $(git log -1 --format='%s (%cs)' "$upstream"); the newest upstream release in it is $BASE."
+            echo
+            echo "Changes in this fork:"
+            git log --reverse --format='- %s' "$upstream..HEAD"
+            echo
+            echo "A Mini whose update server is $FEED_URL installs this release on its own."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "fork-release/$VERSION" --target "$SHA" --title "$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/release/github/*
+
+      # One commit, force-pushed: the branch holds the latest release only.
+      - name: Replace the update feed
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        working-directory: ${{ runner.temp }}/release/feed
+        run: |
+          git init --quiet --initial-branch=updates
+          git add --all
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898299+github-actions[bot]@users.noreply.github.com' \
+              commit --quiet --message "Release $VERSION"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" updates:updates
