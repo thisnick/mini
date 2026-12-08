@@ -1637,6 +1637,12 @@ jetkvm_usb_hid_pointer_type_t jetkvm_usb_hid_get_pointer_type(void)
     return type;
 }
 
+static bool hybrid_active(void)
+{
+    return jetkvm_usb_hid_get_pointer_type() == JETKVM_USB_HID_POINTER_HYBRID &&
+           !pen_active();
+}
+
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 {
     switch (active_function_for_instance(instance)) {
@@ -3324,6 +3330,38 @@ static esp_err_t pen_leave_locked(uint8_t instance,
         ESP_OK : queue_pen_locked(instance, 0U, pen.x, pen.y, deadline);
 }
 
+/* The hybrid's buttons go out after its position, on the same endpoint, so
+ * that a press is at its position and a release ends where the drag ended.
+ * Without the position, a held button is still released. The caller owns
+ * s_report_mutex[instance]. */
+static esp_err_t hybrid_buttons_locked(uint8_t instance, uint8_t buttons,
+                                       bool positioned,
+                                       const report_deadline_t *deadline)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const uint8_t held = s_ctx.absolute_relative_buttons;
+    portEXIT_CRITICAL(&s_state_lock);
+    const uint8_t wanted = positioned ? buttons : buttons & held;
+    if (wanted == held) {
+        return ESP_OK;
+    }
+    report_deadline_t release_deadline;
+    if (!positioned) {
+        report_deadline_start(&release_deadline);
+        deadline = &release_deadline;
+    }
+    const absolute_relative_report_t report = {.buttons = wanted};
+    const esp_err_t error = queue_report_locked(
+        instance, ABSOLUTE_REPORT_ID_RELATIVE, &report, sizeof(report),
+        deadline);
+    if (error == ESP_OK) {
+        portENTER_CRITICAL(&s_state_lock);
+        s_ctx.absolute_relative_buttons = wanted;
+        portEXIT_CRITICAL(&s_state_lock);
+    }
+    return error;
+}
+
 esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
                                                int32_t y,
                                                uint8_t buttons)
@@ -3335,8 +3373,9 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
         return ESP_ERR_NOT_SUPPORTED;
     }
 
+    const bool hybrid = hybrid_active();
     absolute_pointer_report_t report = {
-        .buttons = buttons & 0x1fU,
+        .buttons = hybrid ? 0U : buttons & 0x1fU,
         .x = (uint16_t)clamp_absolute_coordinate(x),
         .y = (uint16_t)clamp_absolute_coordinate(y),
     };
@@ -3346,7 +3385,9 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
         record_error(error);
         return error;
     }
-    error = release_absolute_relative_buttons_locked(instance, &deadline);
+    /* The hybrid keeps its buttons on the relative pointer report. */
+    error = hybrid ? ESP_OK :
+        release_absolute_relative_buttons_locked(instance, &deadline);
     if (error == ESP_OK) {
         error = pen_active() ?
             pen_report(instance, report.buttons, report.x, report.y,
@@ -3359,6 +3400,11 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
         s_ctx.absolute_pointer = report;
         s_ctx.absolute_relative_active = false;
         portEXIT_CRITICAL(&s_state_lock);
+    }
+    if (hybrid) {
+        const esp_err_t button_error = hybrid_buttons_locked(
+            instance, buttons & 0x1fU, error == ESP_OK, &deadline);
+        error = error == ESP_OK ? button_error : error;
     }
     xSemaphoreGive(s_report_mutex[instance]);
     if (error != ESP_OK) {
@@ -3476,7 +3522,7 @@ esp_err_t jetkvm_usb_hid_mouse_move(int8_t dx, int8_t dy)
         return jetkvm_usb_hid_absolute_mouse_report(
             (int32_t)pointer.x + (int32_t)dx * ABSOLUTE_MOVE_STEP,
             (int32_t)pointer.y + (int32_t)dy * ABSOLUTE_MOVE_STEP,
-            pointer.buttons);
+            hybrid_active() ? relative_buttons : pointer.buttons);
     }
     if (active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE)) {
         portENTER_CRITICAL(&s_state_lock);

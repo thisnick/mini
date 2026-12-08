@@ -1,4 +1,5 @@
-"""Relative movement on the absolute mouse, and on the pen in its place.
+"""Relative movement on the absolute mouse, and on the pen in its place, and
+the iPad pointer's buttons on the relative pointer report.
 
 Compiles the production absolute and relative mouse report functions against a
 model of the report queue, then checks the reports that go to TinyUSB.
@@ -32,6 +33,7 @@ MODEL = r'''
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_ERR_NOT_SUPPORTED 0x106
+#define ESP_ERR_TIMEOUT 0x107
 #define JETKVM_USB_HID_INTERFACE_DISABLED UINT8_MAX
 #define JETKVM_USB_HID_ABSOLUTE_MAX 32767
 #define ABSOLUTE_MOVE_STEP 32
@@ -79,8 +81,9 @@ typedef struct {
     uint8_t size;
     uint8_t data[7];
 } sent_report_t;
-static sent_report_t sent[32];
+static sent_report_t sent[48];
 static unsigned sent_count;
+static unsigned failures;
 static void xSemaphoreGive(int mutex) { (void)mutex; }
 static void record_error(esp_err_t error) { (void)error; }
 static int32_t clamp_absolute_coordinate(int32_t coordinate)
@@ -107,6 +110,10 @@ static esp_err_t queue_report_locked(uint8_t instance, uint8_t report_id,
                                      const report_deadline_t *deadline)
 {
     (void)deadline;
+    if (failures) {
+        failures--;
+        return ESP_ERR_TIMEOUT;
+    }
     assert(instance == 0U && size <= sizeof(sent[0].data));
     assert(sent_count < sizeof(sent) / sizeof(sent[0]));
     assert(lock_depth == 0);
@@ -128,6 +135,12 @@ typedef struct __attribute__((packed)) {
 static bool pen_on;
 static pen_report_t s_pen;
 static bool pen_active(void) { return pen_on; }
+static bool hybrid_on;
+static bool hybrid_active(void) { return hybrid_on; }
+static void report_deadline_start(report_deadline_t *deadline)
+{
+    deadline->unused = 0;
+}
 static esp_err_t queue_pen_locked(uint8_t instance, uint8_t flags, uint16_t x,
                                   uint16_t y, const report_deadline_t *deadline)
 {
@@ -218,6 +231,47 @@ static void pen(void)
     pen_on = false;
 }
 
+/* The iPad pointer: the position without buttons, then the buttons on the
+ * relative pointer report, after it on the same endpoint. */
+static void hybrid(void)
+{
+    hybrid_on = true;
+    assert(jetkvm_usb_hid_absolute_mouse_report(10, 20, 1) == ESP_OK);
+    expect_pointer(0, 10, 20);
+    expect_relative(1, 0, 0);
+
+    assert(jetkvm_usb_hid_absolute_mouse_report(11, 21, 1) == ESP_OK);
+    expect_pointer(0, 11, 21);
+
+    assert(jetkvm_usb_hid_mouse_move(1, 0) == ESP_OK);
+    expect_pointer(0, 43, 21);
+
+    assert(jetkvm_usb_hid_relative_mouse_report(2, 2, 1, 0, 0) == ESP_OK);
+    expect_relative(1, 2, 2);
+
+    assert(jetkvm_usb_hid_absolute_mouse_report(12, 22, 0) == ESP_OK);
+    expect_pointer(0, 12, 22);
+    expect_relative(0, 0, 0);
+
+    assert(jetkvm_usb_hid_absolute_mouse_report(13, 23, 3) == ESP_OK);
+    expect_pointer(0, 13, 23);
+    expect_relative(3, 0, 0);
+
+    /* Without the position, a press waits and a release goes out. */
+    failures = 1;
+    assert(jetkvm_usb_hid_absolute_mouse_report(14, 24, 5) == ESP_ERR_TIMEOUT);
+    expect_relative(1, 0, 0);
+    failures = 1;
+    assert(jetkvm_usb_hid_absolute_mouse_report(14, 24, 5) == ESP_ERR_TIMEOUT);
+    assert(checked == sent_count);
+
+    assert(jetkvm_usb_hid_absolute_mouse_report(15, 25, 0) == ESP_OK);
+    expect_pointer(0, 15, 25);
+    expect_relative(0, 0, 0);
+    assert(checked == sent_count);
+    hybrid_on = false;
+}
+
 int main(void)
 {
     assert(jetkvm_usb_hid_absolute_mouse_report(100, 200, 1) == ESP_OK);
@@ -245,6 +299,7 @@ int main(void)
     assert(checked == sent_count);
 
     pen();
+    hybrid();
 
     absolute_mouse_on = false;
     assert(jetkvm_usb_hid_relative_mouse_report(1, 1, 0, 0, 0)
@@ -266,6 +321,7 @@ class AbsoluteRelativeReportTests(unittest.TestCase):
                 MODEL
                 + function(source, "release_absolute_relative_buttons_locked")
                 + function(source, "pen_leave_locked")
+                + function(source, "hybrid_buttons_locked")
                 + function(source, "jetkvm_usb_hid_absolute_mouse_report")
                 + function(source, "absolute_relative_report")
                 + function(source, "jetkvm_usb_hid_mouse_move")
