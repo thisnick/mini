@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the configuration descriptor of every USB device combination with at
 most one mouse with the production descriptor builder and TinyUSB's macros,
-then parse it."""
+then parse it. With the pen pointer type, only the absolute mouse's interface
+protocol and report descriptor length change."""
 from itertools import product
 from pathlib import Path
 import re
@@ -53,6 +54,7 @@ compiled_default_descriptor_configuration(void)
     return (jetkvm_usb_hid_descriptor_configuration_t) {0};
 }
 static const char *default_serial_number(void) { return "SERIAL"; }
+static jetkvm_usb_hid_pointer_type_t s_pointer_type;
 """
 
 MAIN = r"""
@@ -69,7 +71,10 @@ static void print_hex(const uint8_t *bytes, size_t length)
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; ++i) {
-        const unsigned devices = (unsigned)atoi(argv[i]);
+        /* "p" before the devices: the pen. */
+        const bool pen = argv[i][0] == 'p';
+        s_pointer_type = pen ? JETKVM_USB_HID_POINTER_PEN : JETKVM_USB_HID_POINTER_MOUSE;
+        const unsigned devices = (unsigned)atoi(argv[i] + pen);
         const jetkvm_usb_hid_descriptor_configuration_t configuration = {
             .vendor_id = 0x1d6b,
             .product_id = 0x0104,
@@ -87,7 +92,7 @@ int main(int argc, char **argv)
             .os_services = devices & 128U,
         };
         const esp_err_t error = build_descriptor_bank(&s_bank, &configuration);
-        printf("%u %d", devices, error);
+        printf("%s%u %d", pen ? "p" : "", devices, error);
         if (error == ESP_OK) {
             print_hex(s_bank.full_speed_configuration, s_bank.configuration_length);
             print_hex(s_bank.high_speed_configuration, s_bank.configuration_length);
@@ -199,8 +204,11 @@ with tempfile.TemporaryDirectory() as directory:
     both_mice = subprocess.run(
         [str(path / "test")] + [str(i) for i in range(256) if i & 6 == 6],
         check=True, capture_output=True, text=True)
+    pens = subprocess.run([str(path / "test")] + ["p" + str(i) for i in valid],
+                          check=True, capture_output=True, text=True)
 
 built = {}
+configurations = {}
 for line in run.stdout.splitlines():
     fields = line.split()
     devices, error = int(fields[0]), int(fields[1])
@@ -211,10 +219,34 @@ for line in run.stdout.splitlines():
     _, in_numbers = check(name + " high speed", high, True)
     assert camera == bool(devices & 64), name
     built[devices] = in_numbers
+    configurations[devices] = (full, high)
+
+pen_lengths = set()
+for line in pens.stdout.splitlines():
+    fields = line.split()
+    devices, error = int(fields[0][1:]), int(fields[1])
+    name = "pen " + str(devices)
+    assert fields[0][0] == "p" and error == 0, (name, error)
+    for mouse, pen in zip(configurations[devices], map(bytes.fromhex, fields[2:4])):
+        changed = [(a, b) for a, b in zip(descriptors(mouse), descriptors(pen)) if a != b]
+        assert len(mouse) == len(pen), name
+        if not devices & 2:
+            assert not changed, name
+            continue
+        # The absolute mouse's interface: protocol 2 (mouse) becomes 0, and
+        # its HID descriptor gives the pen's report descriptor length.
+        (interface, pen_interface), (hid, pen_hid) = changed
+        assert interface[1] == 4 and interface[5] == 3, name
+        assert interface[7] == 2 and pen_interface[7] == 0, name
+        assert interface[:7] == pen_interface[:7] and interface[8:] == pen_interface[8:], name
+        assert hid[1] == 0x21 and hid[:7] == pen_hid[:7], name
+        pen_lengths.add(pen_hid[7] | pen_hid[8] << 8)
+assert len(pen_lengths) == 1, pen_lengths
 
 assert sorted(built) == valid
 refused = [line.split() for line in both_mice.stdout.splitlines()]
 assert len(refused) == 64 and all(fields == [fields[0], str(0x106)] for fields in refused), refused
 assert max(len(numbers) for numbers in built.values()) == 7
 print(f"Configuration descriptors: all {len(built)} combinations with at most "
-      f"one mouse parse, the {len(refused)} with both are refused: PASS")
+      f"one mouse parse, the {len(refused)} with both are refused, and the pen "
+      f"changes the absolute mouse's interface alone: PASS")

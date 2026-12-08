@@ -258,6 +258,86 @@ static const uint8_t s_absolute_mouse_report_descriptor[] = {
     0xc0,                   /* End Collection */
 };
 
+/* A pen on the screen, as Windows and Linux describe an integrated pen, in
+ * place of the absolute mouse's report ID 1. A pen has no wheel and no
+ * relative movement, so the absolute mouse's relative pointer (report ID 3)
+ * follows as a second application collection, with its wheel (report ID 2)
+ * inside: Android, which takes each collection as an input device of its
+ * own, scrolls and follows a pointer lock with it. */
+static const uint8_t s_pen_report_descriptor[] = {
+    0x05, 0x0d,             /* Usage Page (Digitizer) */
+    0x09, 0x02,             /* Usage (Pen) */
+    0xa1, 0x01,             /* Collection (Application) */
+    0x85, 0x01,             /*   Report ID (1) */
+    0x09, 0x20,             /*   Usage (Stylus) */
+    0xa1, 0x00,             /*   Collection (Physical) */
+    0x09, 0x42,             /*     Usage (Tip Switch) */
+    0x09, 0x44,             /*     Usage (Barrel Switch) */
+    0x09, 0x32,             /*     Usage (In Range) */
+    0x15, 0x00,             /*     Logical Minimum (0) */
+    0x25, 0x01,             /*     Logical Maximum (1) */
+    0x75, 0x01,             /*     Report Size (1) */
+    0x95, 0x03,             /*     Report Count (3) */
+    0x81, 0x02,             /*     Input (Data, Variable, Absolute) */
+    0x95, 0x05,             /*     Report Count (5) */
+    0x81, 0x03,             /*     Input (Constant, Variable, Absolute) */
+    0x05, 0x01,             /*     Usage Page (Generic Desktop) */
+    0x09, 0x30,             /*     Usage (X) */
+    0x09, 0x31,             /*     Usage (Y) */
+    0x26, 0xff, 0x7f,       /*     Logical Maximum (32767) */
+    0x75, 0x10,             /*     Report Size (16) */
+    0x95, 0x02,             /*     Report Count (2) */
+    0x81, 0x02,             /*     Input (Data, Variable, Absolute) */
+    0x05, 0x0d,             /*     Usage Page (Digitizer) */
+    0x09, 0x30,             /*     Usage (Tip Pressure) */
+    0x26, 0xff, 0x03,       /*     Logical Maximum (1023) */
+    0x95, 0x01,             /*     Report Count (1) */
+    0x81, 0x02,             /*     Input (Data, Variable, Absolute) */
+    0xc0,                   /*   End Collection */
+    0xc0,                   /* End Collection */
+    0x05, 0x01,             /* Usage Page (Generic Desktop) */
+    0x09, 0x01,             /* Usage (Pointer) */
+    0xa1, 0x01,             /* Collection (Application) */
+    0x85, 0x03,             /*   Report ID (3): relative pointer */
+    0x09, 0x01,             /*   Usage (Pointer) */
+    0xa1, 0x00,             /*   Collection (Physical) */
+    0x05, 0x09,             /*     Usage Page (Button) */
+    0x19, 0x01,             /*     Usage Minimum (1) */
+    0x29, 0x05,             /*     Usage Maximum (5) */
+    0x15, 0x00,             /*     Logical Minimum (0) */
+    0x25, 0x01,             /*     Logical Maximum (1) */
+    0x75, 0x01,             /*     Report Size (1) */
+    0x95, 0x05,             /*     Report Count (5) */
+    0x81, 0x02,             /*     Input (Data, Variable, Absolute) */
+    0x95, 0x01,             /*     Report Count (1) */
+    0x75, 0x03,             /*     Report Size (3) */
+    0x81, 0x03,             /*     Input (Constant, Variable, Absolute) */
+    0x05, 0x01,             /*     Usage Page (Generic Desktop) */
+    0x09, 0x30,             /*     Usage (X) */
+    0x09, 0x31,             /*     Usage (Y) */
+    0x15, 0x81,             /*     Logical Minimum (-127) */
+    0x25, 0x7f,             /*     Logical Maximum (127) */
+    0x75, 0x08,             /*     Report Size (8) */
+    0x95, 0x02,             /*     Report Count (2) */
+    0x81, 0x06,             /*     Input (Data, Variable, Relative) */
+    0xc0,                   /*   End Collection */
+    0x85, 0x02,             /*   Report ID (2): wheel */
+    0x09, 0x38,             /*   Usage (Wheel) */
+    0x15, 0x81,             /*   Logical Minimum (-127) */
+    0x25, 0x7f,             /*   Logical Maximum (127) */
+    0x75, 0x08,             /*   Report Size (8) */
+    0x95, 0x01,             /*   Report Count (1) */
+    0x81, 0x06,             /*   Input (Data, Variable, Relative) */
+    0x05, 0x0c,             /*   Usage Page (Consumer) */
+    0x0a, 0x38, 0x02,       /*   Usage (AC Pan) */
+    0x15, 0x81,             /*   Logical Minimum (-127) */
+    0x25, 0x7f,             /*   Logical Maximum (127) */
+    0x75, 0x08,             /*   Report Size (8) */
+    0x95, 0x01,             /*   Report Count (1) */
+    0x81, 0x06,             /*   Input (Data, Variable, Relative) */
+    0xc0,                   /* End Collection */
+};
+
 static const uint8_t s_relative_mouse_report_descriptor[] = {
     0x05, 0x01,             /* Usage Page (Generic Desktop) */
     0x09, 0x02,             /* Usage (Mouse) */
@@ -340,6 +420,7 @@ typedef struct {
     uint16_t configuration_length;
     /* iConfiguration: STRING_CONFIGURATION, or 0 for an empty string. */
     uint8_t configuration_string;
+    bool pen;
     bool mass_storage;
     uint8_t mass_storage_string;
     /* The audio function has the speaker stream (`audio`), the microphone
@@ -359,12 +440,38 @@ static hid_descriptor_bank_t s_descriptor_banks[DESCRIPTOR_BANK_COUNT] EXT_RAM_B
 static uint8_t s_selected_descriptor_bank;
 static uint8_t s_active_descriptor_bank;
 static bool s_descriptor_bank_ready;
+static jetkvm_usb_hid_pointer_type_t s_pointer_type;
+static esp_timer_handle_t s_pen_hover_timer;
 
 typedef struct __attribute__((packed)) {
     uint8_t buttons;
     uint16_t x;
     uint16_t y;
 } absolute_pointer_report_t;
+
+#define PEN_TIP 0x01U
+#define PEN_BARREL 0x02U
+#define PEN_IN_RANGE 0x04U
+#define PEN_PRESSURE 512U
+/* A pen that hovers this long without a report leaves range. */
+#define PEN_HOVER_US (INT64_C(1500) * 1000)
+/* A lift that fails is tried again this often, this many times. */
+#define PEN_HOVER_RETRY_US (INT64_C(250) * 1000)
+#define PEN_HOVER_RETRIES 4U
+
+typedef struct __attribute__((packed)) {
+    uint8_t flags;
+    uint16_t x;
+    uint16_t y;
+    uint16_t pressure;
+} pen_report_t;
+
+static pen_report_t s_pen;
+/* When the last pen report was queued, so that a hover callback that waited
+ * for the report mutex does not end a newer hover. */
+static int64_t s_pen_report_us;
+/* Lifts tried again since the hover timer was armed. Under s_state_lock. */
+static uint8_t s_pen_hover_retries;
 
 typedef struct __attribute__((packed)) {
     int8_t wheel_y;
@@ -835,6 +942,8 @@ static void reset_input_state(void)
     s_ctx.absolute_relative_buttons = 0;
     s_ctx.absolute_relative_active = false;
     s_ctx.relative_buttons = 0;
+    s_pen.flags = 0U;
+    s_pen.pressure = 0U;
     portEXIT_CRITICAL(&s_state_lock);
 }
 
@@ -960,7 +1069,8 @@ static size_t append_hid_function_descriptor(
     uint8_t *destination,
     hid_function_t function,
     uint8_t interface_number,
-    uint8_t interval)
+    uint8_t interval,
+    bool pen)
 {
     switch (function) {
     case HID_FUNCTION_KEYBOARD: {
@@ -977,14 +1087,17 @@ static size_t append_hid_function_descriptor(
         uint8_t descriptor[] = {
             TUD_HID_DESCRIPTOR(
                 interface_number, STRING_ABSOLUTE_MOUSE, HID_ITF_PROTOCOL_NONE,
-                sizeof(s_absolute_mouse_report_descriptor),
+                pen ? sizeof(s_pen_report_descriptor) :
+                      sizeof(s_absolute_mouse_report_descriptor),
                 (0x80U | ENDPOINT_ABSOLUTE_MOUSE), HID_ENDPOINT_SIZE, interval),
         };
         /* Linux configfs exposes the JetKVM absolute pointer as subclass 0,
          * protocol 2. TinyUSB's descriptor macro couples any non-zero protocol
          * to boot subclass 1, so set protocol explicitly without changing the
          * required subclass byte. */
-        descriptor[7] = HID_ITF_PROTOCOL_MOUSE;
+        if (!pen) {
+            descriptor[7] = HID_ITF_PROTOCOL_MOUSE;
+        }
         memcpy(destination, descriptor, sizeof(descriptor));
         return sizeof(descriptor);
     }
@@ -1034,7 +1147,8 @@ static esp_err_t build_configuration_descriptor(
             continue;
         }
         offset += append_hid_function_descriptor(
-            destination + offset, function, interface_number, interval);
+            destination + offset, function, interface_number, interval,
+            bank->pen);
     }
 
     const bool high_speed = interval == HID_HS_POLL_INTERVAL;
@@ -1266,6 +1380,7 @@ static esp_err_t build_descriptor_bank(
         bank->string_storage[STRING_CONFIGURATION][0] != '\0' ?
             STRING_CONFIGURATION : 0U;
 
+    bank->pen = s_pointer_type == JETKVM_USB_HID_POINTER_PEN;
     bank->configuration_length = TUD_CONFIG_DESC_LEN;
     for (hid_function_t function = HID_FUNCTION_KEYBOARD;
          function < HID_FUNCTION_COUNT; ++function) {
@@ -1459,6 +1574,8 @@ static void tinyusb_event_callback(tinyusb_event_t *event, void *arg)
         s_ctx.absolute_relative_buttons = 0;
         s_ctx.absolute_relative_active = false;
         s_ctx.relative_buttons = 0;
+        s_pen.flags = 0U;
+        s_pen.pressure = 0U;
         wake_waiters = true;
         break;
 #ifdef CONFIG_TINYUSB_SUSPEND_CALLBACK
@@ -1496,13 +1613,38 @@ static void tinyusb_event_callback(tinyusb_event_t *event, void *arg)
     }
 }
 
+void jetkvm_usb_hid_set_pointer_type(jetkvm_usb_hid_pointer_type_t type)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    s_pointer_type = type;
+    portEXIT_CRITICAL(&s_state_lock);
+}
+
+static bool pen_active(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const bool pen = s_descriptor_bank_ready &&
+                     s_descriptor_banks[s_active_descriptor_bank].pen;
+    portEXIT_CRITICAL(&s_state_lock);
+    return pen;
+}
+
+jetkvm_usb_hid_pointer_type_t jetkvm_usb_hid_get_pointer_type(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const jetkvm_usb_hid_pointer_type_t type = s_pointer_type;
+    portEXIT_CRITICAL(&s_state_lock);
+    return type;
+}
+
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 {
     switch (active_function_for_instance(instance)) {
     case HID_FUNCTION_KEYBOARD:
         return s_keyboard_report_descriptor;
     case HID_FUNCTION_ABSOLUTE_MOUSE:
-        return s_absolute_mouse_report_descriptor;
+        return pen_active() ? s_pen_report_descriptor :
+                              s_absolute_mouse_report_descriptor;
     case HID_FUNCTION_RELATIVE_MOUSE:
         return s_relative_mouse_report_descriptor;
     case HID_FUNCTION_WAKE:
@@ -2250,8 +2392,13 @@ uint16_t tud_hid_get_report_cb(uint8_t instance,
         report_length = sizeof(report);
     } else if (function == HID_FUNCTION_ABSOLUTE_MOUSE &&
                report_id == ABSOLUTE_REPORT_ID_POINTER) {
-        memcpy(report, &s_ctx.absolute_pointer, sizeof(s_ctx.absolute_pointer));
-        report_length = sizeof(s_ctx.absolute_pointer);
+        if (s_descriptor_banks[s_active_descriptor_bank].pen) {
+            memcpy(report, &s_pen, sizeof(s_pen));
+            report_length = sizeof(s_pen);
+        } else {
+            memcpy(report, &s_ctx.absolute_pointer, sizeof(s_ctx.absolute_pointer));
+            report_length = sizeof(s_ctx.absolute_pointer);
+        }
     } else if (function == HID_FUNCTION_ABSOLUTE_MOUSE &&
                report_id == ABSOLUTE_REPORT_ID_WHEEL) {
         report_length = sizeof(absolute_wheel_report_t);
@@ -3065,6 +3212,118 @@ static esp_err_t release_absolute_relative_buttons_locked(
     return error;
 }
 
+static esp_err_t queue_pen_locked(uint8_t instance, uint8_t flags, uint16_t x,
+                                  uint16_t y, const report_deadline_t *deadline)
+{
+    const pen_report_t report = {
+        .flags = flags,
+        .x = x,
+        .y = y,
+        .pressure = (flags & PEN_TIP) != 0U ? PEN_PRESSURE : 0U,
+    };
+    const esp_err_t error = queue_report_locked(
+        instance, ABSOLUTE_REPORT_ID_POINTER, &report, sizeof(report), deadline);
+    if (error == ESP_OK) {
+        const int64_t now = esp_timer_get_time();
+        portENTER_CRITICAL(&s_state_lock);
+        s_pen = report;
+        s_pen_report_us = now;
+        portEXIT_CRITICAL(&s_state_lock);
+    }
+    return error;
+}
+
+/* Tries a failed lift again, a few times. The checks of pen_hover_ended()
+ * still apply, so a retry can't end a newer hover or a press. */
+static void pen_hover_retry(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const bool again = s_pen_hover_retries < PEN_HOVER_RETRIES;
+    if (again) {
+        s_pen_hover_retries++;
+    }
+    portEXIT_CRITICAL(&s_state_lock);
+    if (again) {
+        (void)esp_timer_start_once(s_pen_hover_timer, PEN_HOVER_RETRY_US);
+    }
+}
+
+/* The hover is over: the pen leaves range unless it is pressed. */
+static void pen_hover_ended(void *arg)
+{
+    (void)arg;
+    const uint8_t instance =
+        active_instance_for_function(HID_FUNCTION_ABSOLUTE_MOUSE);
+    report_deadline_t deadline;
+    if (!pen_active()) {
+        return;
+    }
+    if (lock_instance(instance, &deadline) != ESP_OK) {
+        pen_hover_retry();
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_state_lock);
+    const pen_report_t pen = s_pen;
+    /* A report after the one that armed this timer restarted it. */
+    const bool hovered = now - s_pen_report_us >= PEN_HOVER_US;
+    portEXIT_CRITICAL(&s_state_lock);
+    esp_err_t error = ESP_OK;
+    if (pen.flags == PEN_IN_RANGE && hovered) {
+        error = queue_pen_locked(instance, 0U, pen.x, pen.y, &deadline);
+    }
+    xSemaphoreGive(s_report_mutex[instance]);
+    if (error != ESP_OK) {
+        pen_hover_retry();
+    }
+}
+
+/* A press and a move are in range. A release lifts the pen at once, so that
+ * the target computer sees it leave; the next move brings it back. */
+static esp_err_t pen_report(uint8_t instance, uint8_t buttons, uint16_t x,
+                            uint16_t y, const report_deadline_t *deadline)
+{
+    if (s_pen_hover_timer == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = pen_hover_ended, .name = "pen_hover"};
+        (void)esp_timer_create(&args, &s_pen_hover_timer);
+    }
+    portENTER_CRITICAL(&s_state_lock);
+    const bool pressed = (s_pen.flags & (PEN_TIP | PEN_BARREL)) != 0U;
+    portEXIT_CRITICAL(&s_state_lock);
+    const uint8_t flags = PEN_IN_RANGE | ((buttons & 0x01U) != 0U ? PEN_TIP : 0U) |
+        /* The right button. */
+        ((buttons & 0x02U) != 0U ? PEN_BARREL : 0U);
+    esp_err_t error = queue_pen_locked(instance, flags, x, y, deadline);
+    if (error == ESP_OK && pressed && flags == PEN_IN_RANGE) {
+        report_deadline_t lift_deadline;
+        report_deadline_start(&lift_deadline);
+        error = queue_pen_locked(instance, 0U, x, y, &lift_deadline);
+    }
+    if (s_pen_hover_timer != NULL) {
+        (void)esp_timer_stop(s_pen_hover_timer);
+        if (flags == PEN_IN_RANGE) {
+            portENTER_CRITICAL(&s_state_lock);
+            s_pen_hover_retries = 0U;
+            portEXIT_CRITICAL(&s_state_lock);
+            (void)esp_timer_start_once(s_pen_hover_timer, PEN_HOVER_US);
+        }
+    }
+    return error;
+}
+
+/* The pen leaves range, pressed or not. The caller owns
+ * s_report_mutex[instance]. */
+static esp_err_t pen_leave_locked(uint8_t instance,
+                                  const report_deadline_t *deadline)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const pen_report_t pen = s_pen;
+    portEXIT_CRITICAL(&s_state_lock);
+    return pen.flags == 0U ?
+        ESP_OK : queue_pen_locked(instance, 0U, pen.x, pen.y, deadline);
+}
+
 esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
                                                int32_t y,
                                                uint8_t buttons)
@@ -3089,8 +3348,11 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
     }
     error = release_absolute_relative_buttons_locked(instance, &deadline);
     if (error == ESP_OK) {
-        error = queue_report_locked(instance, ABSOLUTE_REPORT_ID_POINTER,
-                                    &report, sizeof(report), &deadline);
+        error = pen_active() ?
+            pen_report(instance, report.buttons, report.x, report.y,
+                       &deadline) :
+            queue_report_locked(instance, ABSOLUTE_REPORT_ID_POINTER, &report,
+                                sizeof(report), &deadline);
     }
     if (error == ESP_OK) {
         portENTER_CRITICAL(&s_state_lock);
@@ -3128,10 +3390,14 @@ static esp_err_t absolute_relative_report(int8_t dx, int8_t dy, uint8_t buttons)
     portENTER_CRITICAL(&s_state_lock);
     absolute_pointer_report_t pointer = s_ctx.absolute_pointer;
     portEXIT_CRITICAL(&s_state_lock);
-    if (pointer.buttons != 0U) {
+    /* The pen leaves range, so that the target computer follows the relative
+     * pointer alone. */
+    const bool pen = pen_active();
+    if (pen || pointer.buttons != 0U) {
         pointer.buttons = 0;
-        error = queue_report_locked(instance, ABSOLUTE_REPORT_ID_POINTER,
-                                    &pointer, sizeof(pointer), &deadline);
+        error = pen ? pen_leave_locked(instance, &deadline) :
+                      queue_report_locked(instance, ABSOLUTE_REPORT_ID_POINTER,
+                                          &pointer, sizeof(pointer), &deadline);
         if (error == ESP_OK) {
             portENTER_CRITICAL(&s_state_lock);
             s_ctx.absolute_pointer = pointer;

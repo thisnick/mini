@@ -1,4 +1,4 @@
-"""Relative movement on the absolute mouse.
+"""Relative movement on the absolute mouse, and on the pen in its place.
 
 Compiles the production absolute and relative mouse report functions against a
 model of the report queue, then checks the reports that go to TinyUSB.
@@ -77,9 +77,9 @@ static bool absolute_mouse_on = true;
 typedef struct {
     uint8_t id;
     uint8_t size;
-    uint8_t data[5];
+    uint8_t data[7];
 } sent_report_t;
-static sent_report_t sent[12];
+static sent_report_t sent[32];
 static unsigned sent_count;
 static void xSemaphoreGive(int mutex) { (void)mutex; }
 static void record_error(esp_err_t error) { (void)error; }
@@ -116,6 +116,37 @@ static esp_err_t queue_report_locked(uint8_t instance, uint8_t report_id,
     sent_count++;
     return ESP_OK;
 }
+#define PEN_TIP 0x01U
+#define PEN_BARREL 0x02U
+#define PEN_IN_RANGE 0x04U
+typedef struct __attribute__((packed)) {
+    uint8_t flags;
+    uint16_t x;
+    uint16_t y;
+    uint16_t pressure;
+} pen_report_t;
+static bool pen_on;
+static pen_report_t s_pen;
+static bool pen_active(void) { return pen_on; }
+static esp_err_t queue_pen_locked(uint8_t instance, uint8_t flags, uint16_t x,
+                                  uint16_t y, const report_deadline_t *deadline)
+{
+    const pen_report_t report = {flags, x, y, flags & PEN_TIP ? 512U : 0U};
+    const esp_err_t error = queue_report_locked(
+        instance, ABSOLUTE_REPORT_ID_POINTER, &report, sizeof(report), deadline);
+    if (error == ESP_OK) {
+        s_pen = report;
+    }
+    return error;
+}
+/* The production pen_report also lifts a released pen and times its hover. */
+static esp_err_t pen_report(uint8_t instance, uint8_t buttons, uint16_t x,
+                            uint16_t y, const report_deadline_t *deadline)
+{
+    return queue_pen_locked(instance,
+                            PEN_IN_RANGE | (buttons & (PEN_TIP | PEN_BARREL)),
+                            x, y, deadline);
+}
 esp_err_t jetkvm_usb_hid_relative_mouse_report(int8_t dx, int8_t dy,
                                                uint8_t buttons,
                                                int8_t wheel_y,
@@ -145,6 +176,48 @@ static void expect_relative(uint8_t buttons, int8_t x, int8_t y)
     checked++;
 }
 
+static void expect_pen(uint8_t flags, uint16_t x, uint16_t y)
+{
+    const pen_report_t want = {flags, x, y, flags & PEN_TIP ? 512U : 0U};
+    assert(checked < sent_count);
+    assert(sent[checked].id == ABSOLUTE_REPORT_ID_POINTER);
+    assert(sent[checked].size == sizeof(want));
+    assert(memcmp(sent[checked].data, &want, sizeof(want)) == 0);
+    checked++;
+}
+
+/* The pen has the relative pointer too. It leaves range before the relative
+ * pointer moves, and the relative buttons are released before it comes
+ * back. */
+static void pen(void)
+{
+    pen_on = true;
+    assert(jetkvm_usb_hid_absolute_mouse_report(10, 20, 1) == ESP_OK);
+    expect_pen(PEN_IN_RANGE | PEN_TIP, 10, 20);
+
+    assert(jetkvm_usb_hid_relative_mouse_report(5, 5, 0, 0, 0) == ESP_OK);
+    expect_pen(0, 10, 20);
+    expect_relative(0, 5, 5);
+    assert(s_ctx.absolute_pointer.buttons == 0U);
+
+    assert(jetkvm_usb_hid_absolute_mouse_report(30, 40, 0) == ESP_OK);
+    expect_pen(PEN_IN_RANGE, 30, 40);
+
+    assert(jetkvm_usb_hid_relative_mouse_report(1, 1, 2, 0, 0) == ESP_OK);
+    expect_pen(0, 30, 40);
+    expect_relative(2, 1, 1);
+
+    /* Out of range already: only the relative report. */
+    assert(jetkvm_usb_hid_relative_mouse_report(1, 0, 2, 0, 0) == ESP_OK);
+    expect_relative(2, 1, 0);
+
+    assert(jetkvm_usb_hid_absolute_mouse_report(50, 60, 2) == ESP_OK);
+    expect_relative(0, 0, 0);
+    expect_pen(PEN_IN_RANGE | PEN_BARREL, 50, 60);
+    assert(checked == sent_count);
+    pen_on = false;
+}
+
 int main(void)
 {
     assert(jetkvm_usb_hid_absolute_mouse_report(100, 200, 1) == ESP_OK);
@@ -171,6 +244,8 @@ int main(void)
     expect_pointer(0, 332, 401);
     assert(checked == sent_count);
 
+    pen();
+
     absolute_mouse_on = false;
     assert(jetkvm_usb_hid_relative_mouse_report(1, 1, 0, 0, 0)
            == ESP_ERR_NOT_SUPPORTED);
@@ -190,6 +265,7 @@ class AbsoluteRelativeReportTests(unittest.TestCase):
             test_source.write_text(
                 MODEL
                 + function(source, "release_absolute_relative_buttons_locked")
+                + function(source, "pen_leave_locked")
                 + function(source, "jetkvm_usb_hid_absolute_mouse_report")
                 + function(source, "absolute_relative_report")
                 + function(source, "jetkvm_usb_hid_mouse_move")
