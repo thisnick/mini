@@ -98,7 +98,8 @@ typedef struct {
 } jetkvm_ota_state_t;
 
 /** Update server a device uses until setUpdateApiUrl changes it. */
-#define JETKVM_OTA_DEFAULT_API_URL "https://api.jetkvm.com"
+/* This fork's update feed (tools/fork/README.md). */
+#define JETKVM_OTA_DEFAULT_API_URL "https://raw.githubusercontent.com/thisnick/mini/updates"
 
 typedef struct {
     char update_api_url[JETKVM_OTA_API_URL_CAPACITY]; /**< never empty */

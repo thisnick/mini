@@ -35,6 +35,12 @@ extern "C" {
  * fingerprint. */
 #define JETKVM_OTA_KEYSERVER_OPENPGP "https://keys.openpgp.org/vks/v1/by-fingerprint/%s"
 #define JETKVM_OTA_KEYSERVER_UBUNTU "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x%s"
+/* This fork signs its firmware images with its own key, which a Mini fetches
+ * from the fork's update feed (tools/fork/README.md). OS Services packages
+ * stay checked against the JetKVM release key above. */
+#define JETKVM_OTA_FIRMWARE_KEY_FINGERPRINT "234FCEA653EB0150CFE4FC2E8CA2C7032BD70300"
+#define JETKVM_OTA_FIRMWARE_KEYSERVER \
+    "https://raw.githubusercontent.com/thisnick/mini/updates/keyserver/%s"
 /* A fetched key is used this long (keyCacheTTL in gpg.go). */
 #define JETKVM_OTA_KEY_CACHE_SECONDS (24 * 60 * 60)
 
