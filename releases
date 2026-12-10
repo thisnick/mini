@@ -1,0 +1,6 @@
+{
+  "systemVersion": "0.5.25-fork.202612100432",
+  "systemUrl": "https://raw.githubusercontent.com/thisnick/mini/updates/0.5.25-fork.202612100432/jetkvm-mini.bin",
+  "systemHash": "7999c90c66e2c17de5438c2bacf63a56c9c8714796a0010b67ed24139f98222e",
+  "systemSigUrl": "https://raw.githubusercontent.com/thisnick/mini/updates/0.5.25-fork.202612100432/jetkvm-mini.bin.sig"
+}
