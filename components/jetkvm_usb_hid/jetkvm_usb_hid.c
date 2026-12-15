@@ -3381,6 +3381,44 @@ static esp_err_t release_relative_buttons(void)
     return pressed ? send_relative_mouse(&released) : ESP_OK;
 }
 
+static bool hybrid_active(void)
+{
+    portENTER_CRITICAL(&s_state_lock);
+    const bool hybrid = s_pointer_type == JETKVM_USB_HID_POINTER_HYBRID;
+    portEXIT_CRITICAL(&s_state_lock);
+    return hybrid && active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE);
+}
+
+/* The position goes first, so that a press is at its position and a release
+ * ends where a drag ended. Without the position, a press waits for the next
+ * report, and a release still goes. */
+static esp_err_t hybrid_report(int32_t x, int32_t y, uint8_t buttons)
+{
+    const absolute_pointer_report_t position = {
+        .buttons = 0,
+        .x = (uint16_t)clamp_absolute_coordinate(x),
+        .y = (uint16_t)clamp_absolute_coordinate(y),
+    };
+    const esp_err_t error = send_absolute_pointer(&position);
+    if (error != ESP_OK && error != ESP_ERR_TIMEOUT) {
+        return error;
+    }
+    portENTER_CRITICAL(&s_state_lock);
+    const uint8_t held = s_ctx.relative_buttons;
+    const bool pressed = s_ctx.relative_pressed;
+    portEXIT_CRITICAL(&s_state_lock);
+    uint8_t wanted = buttons & 0x1fU;
+    if (error != ESP_OK) {
+        wanted &= held;
+    }
+    if (wanted == held && (wanted != 0U || !pressed)) {
+        return error;
+    }
+    const relative_mouse_report_t report = {.buttons = wanted};
+    const esp_err_t button_error = send_relative_mouse(&report);
+    return error == ESP_OK ? button_error : error;
+}
+
 esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
                                                int32_t y,
                                                uint8_t buttons)
@@ -3388,6 +3426,9 @@ esp_err_t jetkvm_usb_hid_absolute_mouse_report(int32_t x,
     if (!active_function_enabled(HID_FUNCTION_ABSOLUTE_MOUSE)) {
         record_error(ESP_ERR_NOT_SUPPORTED);
         return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (hybrid_active()) {
+        return hybrid_report(x, y, buttons);
     }
     /* The host keeps a button state for each mouse, and a button that the
      * other mouse holds would stay down. */
@@ -3423,11 +3464,13 @@ esp_err_t jetkvm_usb_hid_absolute_wheel_report(int8_t wheel_y,
                        sizeof(report));
 }
 
-/* A pen has no wheel that Android reads, so the pen's wheel is the relative
- * mouse's when it is on. Held buttons stay down, and the pen stays in range. */
+/* A pen has no wheel that Android reads, and iPadOS scrolls for an absolute
+ * mouse's wheel only now and then, so their wheel is the relative mouse's
+ * when it is on. Held buttons stay down, and the pen stays in range. */
 static bool wheel_on_relative_mouse(void)
 {
-    return pen_active() && active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE);
+    return (pen_active() || hybrid_active()) &&
+           active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE);
 }
 
 esp_err_t jetkvm_usb_hid_wheel_report(int8_t wheel_y, int8_t wheel_x)

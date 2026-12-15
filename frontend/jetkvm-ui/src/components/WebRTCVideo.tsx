@@ -11,6 +11,7 @@ import useKeyboard from "@hooks/useKeyboard";
 import useKeyboardLayout from "@hooks/useKeyboardLayout";
 import useTypeByCharacter from "@hooks/useTypeByCharacter";
 import useMouse from "@hooks/useMouse";
+import { usePictureArea, usePointerType } from "@hooks/usePointerType";
 import { useDevicePixelRatio } from "@hooks/useDevicePixelRatio";
 import {
   RpcVideoState,
@@ -124,6 +125,8 @@ export default function WebRTCVideo({
   // Store hooks
   const settings = useSettingsStore();
   const mouseMode = useMouseMode();
+  usePointerType();
+  usePictureArea(videoElm);
   const { handleKeyPress, resetKeyboardState, releaseHeldKeys, typeText } = useKeyboard();
   const watching = useAgentStore(agentWatching);
   const dragInProgressRef = useRef(false);

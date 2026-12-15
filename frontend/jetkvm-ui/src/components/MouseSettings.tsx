@@ -79,13 +79,14 @@ export function MouseSettings() {
       if (requestedMode.current) setMouseMode(requestedMode.current);
     }, [setMouseMode]),
   );
-  const chooseMouseMode = (mode: MouseMode) => {
-    if (mice[mode]) {
+  const chooseMouseMode = (mode: MouseMode, needs: MouseMode[] = [mode]) => {
+    const off = needs.filter(mouse => !mice[mouse]);
+    if (!off.length) {
       requestedMode.current = null;
       return setMouseMode(mode);
     }
     requestedMode.current = mode;
-    usb.enable(`${mode}_mouse`);
+    usb.enable(`${off[0]}_mouse`);
   };
 
   const [selectedJigglerOption, setSelectedJigglerOption] = useState<JigglerValues | null>(null);
@@ -210,12 +211,20 @@ export function MouseSettings() {
     },
   ];
   if (hasPointerTypes) {
-    modes.push({
-      id: "android",
-      pointerType: "pen",
-      title: m.mouse_mode_android(),
-      description: m.mouse_mode_android_description(),
-    });
+    modes.push(
+      {
+        id: "ipad",
+        pointerType: "hybrid",
+        title: m.mouse_mode_ipad(),
+        description: m.mouse_mode_ipad_description(),
+      },
+      {
+        id: "android",
+        pointerType: "pen",
+        title: m.mouse_mode_android(),
+        description: m.mouse_mode_android_description(),
+      },
+    );
   }
 
   const isSelected = (mode: MouseModeOption) =>
@@ -234,7 +243,12 @@ export function MouseSettings() {
       );
       if (!changed) return;
     }
-    chooseMouseMode(mode.pointerType ? "absolute" : "relative");
+    if (!mode.pointerType) return chooseMouseMode("relative");
+    // The iPad mode clicks and scrolls with the relative mouse.
+    chooseMouseMode(
+      "absolute",
+      mode.pointerType === "hybrid" ? ["absolute", "relative"] : ["absolute"],
+    );
   };
 
   return (
