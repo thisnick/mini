@@ -33,6 +33,7 @@ PRODUCTION = (
     "release_relative_buttons",
     "jetkvm_usb_hid_absolute_mouse_report",
     "jetkvm_usb_hid_absolute_wheel_report",
+    "wheel_on_relative_mouse",
     "jetkvm_usb_hid_wheel_report",
     "jetkvm_usb_hid_mouse_move",
     "jetkvm_usb_hid_relative_mouse_report",
@@ -185,6 +186,22 @@ esp_err_t jetkvm_usb_hid_relative_mouse_report(int8_t dx, int8_t dy,
                                                uint8_t buttons,
                                                int8_t wheel_y,
                                                int8_t wheel_x);
+'''
+
+NO_PEN = r'''
+static bool pen_active(void) { return false; }
+static esp_err_t pen_report(uint8_t instance, uint8_t buttons, uint16_t x,
+                            uint16_t y, const report_deadline_t *deadline)
+{
+    (void)instance; (void)buttons; (void)x; (void)y; (void)deadline;
+    assert(!"no pen");
+    return ESP_OK;
+}
+static esp_err_t pen_leave(void)
+{
+    assert(!"no pen");
+    return ESP_OK;
+}
 '''
 
 SCENARIOS = r'''
@@ -381,7 +398,8 @@ class TwoMiceButtonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             test_source = Path(temp) / "mice.c"
             test_source.write_text(
-                MODEL + "".join(function(source, name) for name in PRODUCTION)
+                MODEL + NO_PEN
+                + "".join(function(source, name) for name in PRODUCTION)
                 + SCENARIOS)
             binary = Path(temp) / "mice"
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",

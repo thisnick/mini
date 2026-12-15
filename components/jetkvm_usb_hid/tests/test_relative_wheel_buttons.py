@@ -106,6 +106,13 @@ static esp_err_t send_absolute_pointer(const absolute_pointer_report_t *report)
     assert(!"relative mouse only");
     return ESP_OK;
 }
+static bool pen_active(void) { return false; }
+static bool wheel_on_relative_mouse(void) { return false; }
+static esp_err_t pen_leave(void)
+{
+    assert(!"no pen");
+    return ESP_OK;
+}
 esp_err_t jetkvm_usb_hid_wheel_report(int8_t wheel_y, int8_t wheel_x);
 esp_err_t jetkvm_usb_hid_relative_mouse_report(int8_t dx, int8_t dy,
                                                uint8_t buttons,

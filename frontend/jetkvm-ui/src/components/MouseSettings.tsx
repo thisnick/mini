@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { JsonRpcResponse, useJsonRpc } from "@hooks/useJsonRpc";
 import { type MouseMode, useMouseMode, useMouseStore, useSettingsStore } from "@hooks/stores";
+import { type PointerType, usePointerType } from "@hooks/usePointerType";
 import { useUsbDevices } from "@hooks/useUsbDevices";
 import Radio from "@components/Radio";
 import { Select } from "@components/Select";
@@ -48,6 +49,14 @@ const jigglerOptions = [
     },
   },
 ] as const;
+
+interface MouseModeOption {
+  id: string;
+  // The device's pointer type. The relative mode has none.
+  pointerType?: PointerType;
+  title: string;
+  description: string;
+}
 
 type JigglerValues = (typeof jigglerOptions)[number]["value"] | "custom";
 
@@ -185,6 +194,49 @@ export function MouseSettings() {
     saveJigglerConfig(jigglerConfig);
   };
 
+  const { hasPointerTypes, pointerType, changing, changePointerType } = usePointerType();
+
+  const modes: MouseModeOption[] = [
+    {
+      id: "absolute",
+      pointerType: "mouse",
+      title: m.mouse_mode_absolute(),
+      description: m.mouse_mode_absolute_description(),
+    },
+    {
+      id: "relative",
+      title: m.mouse_mode_relative(),
+      description: m.mouse_mode_relative_description(),
+    },
+  ];
+  if (hasPointerTypes) {
+    modes.push({
+      id: "android",
+      pointerType: "pen",
+      title: m.mouse_mode_android(),
+      description: m.mouse_mode_android_description(),
+    });
+  }
+
+  const isSelected = (mode: MouseModeOption) =>
+    mode.pointerType
+      ? mouseMode === "absolute" && pointerType === mode.pointerType
+      : mouseMode === "relative";
+
+  // The pointer type first, then the mouse for the mode. A change to or from
+  // the pen connects USB again, so turning a mouse on waits for it.
+  const selectMode = async (mode: MouseModeOption) => {
+    // The selected type is sent as well. The device ignores it, unless the
+    // last change could not reconnect USB: then it tries again.
+    if (mode.pointerType && hasPointerTypes) {
+      const changed = await changePointerType(mode.pointerType, error =>
+        notifications.error(m.mouse_mode_failed({ error })),
+      );
+      if (!changed) return;
+    }
+    chooseMouseMode(mode.pointerType ? "absolute" : "relative");
+  };
+
   return (
     <>
       <SettingsSection title={m.mouse_title()}>
@@ -244,32 +296,18 @@ export function MouseSettings() {
       </SettingsSection>
 
       <SettingsSection title={m.mouse_modes_title()}>
-        <SettingsItem
-          title={m.mouse_mode_absolute()}
-          description={m.mouse_mode_absolute_description()}
-        >
-          <Radio
-            name="mouse-mode"
-            data-testid="mouse-mode-absolute"
-            checked={mouseMode === "absolute"}
-            disabled={usb.busy}
-            onChange={() => chooseMouseMode("absolute")}
-            onClick={() => mouseMode === "absolute" && chooseMouseMode("absolute")}
-          />
-        </SettingsItem>
-        <SettingsItem
-          title={m.mouse_mode_relative()}
-          description={m.mouse_mode_relative_description()}
-        >
-          <Radio
-            name="mouse-mode"
-            data-testid="mouse-mode-relative"
-            checked={mouseMode === "relative"}
-            disabled={usb.busy}
-            onChange={() => chooseMouseMode("relative")}
-            onClick={() => mouseMode === "relative" && chooseMouseMode("relative")}
-          />
-        </SettingsItem>
+        {modes.map(mode => (
+          <SettingsItem key={mode.id} title={mode.title} description={mode.description}>
+            <Radio
+              name="mouse-mode"
+              data-testid={`mouse-mode-${mode.id}`}
+              checked={isSelected(mode)}
+              disabled={changing || usb.busy}
+              onChange={() => void selectMode(mode)}
+              onClick={() => isSelected(mode) && void selectMode(mode)}
+            />
+          </SettingsItem>
+        ))}
       </SettingsSection>
     </>
   );
