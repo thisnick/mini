@@ -23,6 +23,7 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic \
 
 python3 "$component_dir/tests/test_relative_wheel_buttons.py"
 python3 "$component_dir/tests/test_two_mice_buttons.py"
+python3 "$component_dir/tests/test_pen_report.py"
 python3 "$component_dir/tests/test_configuration_descriptor.py"
 python3 "$component_dir/tests/test_unread_mouse.py"
 echo "jetkvm_usb_hid host tests: OK"
