@@ -26,7 +26,7 @@ static const char *TAG = "jetkvm_pointer";
 static bool s_pending;
 
 /* The RPC names, by jetkvm_usb_hid_pointer_type_t, which is the stored value. */
-static const char *const s_names[] = {"mouse", "pen"};
+static const char *const s_names[] = {"mouse", "pen", "hybrid"};
 #define POINTER_TYPES (sizeof(s_names) / sizeof(s_names[0]))
 
 static esp_err_t load(uint8_t *type)
@@ -70,7 +70,7 @@ static const char *rpc_set(const char *name, void *ctx)
         type++;
     }
     if (type == POINTER_TYPES) {
-        return "type must be mouse or pen";
+        return "type must be mouse, pen or hybrid";
     }
     const jetkvm_usb_hid_pointer_type_t previous = jetkvm_usb_hid_get_pointer_type();
     if (type == (uint8_t)previous && !s_pending) {
@@ -84,14 +84,22 @@ static const char *rpc_set(const char *name, void *ctx)
         }
         jetkvm_usb_hid_set_pointer_type((jetkvm_usb_hid_pointer_type_t)type);
     }
-    /* The pen has its own descriptor, so USB has to reconnect. */
-    s_pending = true;
+    /* The pen has its own descriptor, so a change to or from it reconnects
+     * USB. The other types use the same two mice. */
+    const bool reconnect = s_pending ||
+        type == (uint8_t)JETKVM_USB_HID_POINTER_PEN ||
+        previous == JETKVM_USB_HID_POINTER_PEN;
+    s_pending = reconnect;
     /* After the switch: a button pressed before it is released, and a report
      * after it has the new type. The old descriptor stays until the
      * reconnect, so the release reaches the interface that pressed. */
     const esp_err_t release = jetkvm_hid_input_release_all();
     if (release != ESP_OK) {
         ESP_LOGW(TAG, "input not released: %s", esp_err_to_name(release));
+    }
+    if (!reconnect) {
+        ESP_LOGI(TAG, "pointer type %s", s_names[type]);
+        return NULL;
     }
     if (jetkvm_usb_service_reenumerate() !=
             JETKVM_USB_SERVICE_CONFIGURATION_COMPLETED) {

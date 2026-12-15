@@ -31,6 +31,8 @@ PRODUCTION = (
     "send_relative_mouse",
     "release_absolute_buttons",
     "release_relative_buttons",
+    "hybrid_active",
+    "hybrid_report",
     "jetkvm_usb_hid_absolute_mouse_report",
     "jetkvm_usb_hid_absolute_wheel_report",
     "wheel_on_relative_mouse",
@@ -70,6 +72,12 @@ enum {
     ABSOLUTE_REPORT_ID_WHEEL = 2,
 };
 enum { ABSOLUTE = 1, RELATIVE = 2 };
+typedef enum {
+    JETKVM_USB_HID_POINTER_MOUSE,
+    JETKVM_USB_HID_POINTER_PEN,
+    JETKVM_USB_HID_POINTER_HYBRID,
+} jetkvm_usb_hid_pointer_type_t;
+static jetkvm_usb_hid_pointer_type_t s_pointer_type;
 typedef struct { int unused; } report_deadline_t;
 typedef struct __attribute__((packed)) {
     uint8_t buttons;
