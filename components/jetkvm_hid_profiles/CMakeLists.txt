@@ -5,5 +5,5 @@ idf_component_register(
          "jetkvm_jiggler.c"
     INCLUDE_DIRS "include"
     REQUIRES control_protocol esp_hw_support esp_timer freertos heap
-             jetkvm_hid_input nvs_flash
+             jetkvm_hid_input jetkvm_usb_hid nvs_flash
 )
