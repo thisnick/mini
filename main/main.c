@@ -1422,6 +1422,7 @@ void app_main(void)
                  "JetKVM target USB owner ready driver=%d hid=%d desired=%d (target mount is optional at boot)",
                  usb_service.driver_enabled, usb_service.hid_input_ready,
                  usb_service.desired_enabled);
+        jetkvm_pointer_usb_started();
     }
 #else
     ESP_LOGW(TAG, "P4_DIAG target USB disabled; isolating PPA/SPI stability");

@@ -16,3 +16,8 @@
  * before jetkvm_usb_service_start().
  */
 void jetkvm_pointer_start(void);
+
+/* After jetkvm_usb_service_start(): turns the relative mouse on when the iPad
+ * mode has it off, as a configuration saved before the mode needed it can.
+ * Enumerates USB again when it does. */
+void jetkvm_pointer_usb_started(void);

@@ -56,6 +56,38 @@ static esp_err_t save(uint8_t type)
     return error;
 }
 
+/* The iPad mode clicks and scrolls with the relative mouse. Applying the
+ * configuration enumerates USB again, with the descriptor of the current
+ * type. true when it did. */
+static bool keep_relative_mouse(void)
+{
+    if (jetkvm_usb_hid_get_pointer_type() != JETKVM_USB_HID_POINTER_HYBRID) {
+        return false;
+    }
+    jetkvm_usb_config_t configuration;
+    if (jetkvm_usb_service_get_configuration(&configuration) != ESP_OK ||
+        configuration.relative_mouse) {
+        return false;
+    }
+    if (jetkvm_usb_config_set_devices(
+            &configuration, configuration.keyboard,
+            configuration.absolute_mouse, true, configuration.mass_storage,
+            configuration.serial_console, configuration.audio,
+            configuration.microphone, configuration.camera) != ESP_OK) {
+        ESP_LOGW(TAG, "the iPad mode cannot have the relative mouse");
+        return false;
+    }
+    const jetkvm_usb_service_configuration_result_t result =
+        jetkvm_usb_service_apply_configuration(&configuration);
+    if (result != JETKVM_USB_SERVICE_CONFIGURATION_COMPLETED) {
+        ESP_LOGW(TAG, "relative mouse for the iPad mode not turned on: %d",
+                 (int)result);
+        return false;
+    }
+    ESP_LOGI(TAG, "relative mouse turned on for the iPad mode");
+    return true;
+}
+
 static const char *rpc_get(void *ctx)
 {
     (void)ctx;
@@ -74,6 +106,7 @@ static const char *rpc_set(const char *name, void *ctx)
     }
     const jetkvm_usb_hid_pointer_type_t previous = jetkvm_usb_hid_get_pointer_type();
     if (type == (uint8_t)previous && !s_pending) {
+        keep_relative_mouse();
         return NULL;
     }
     if (type != (uint8_t)previous) {
@@ -96,6 +129,11 @@ static const char *rpc_set(const char *name, void *ctx)
     const esp_err_t release = jetkvm_hid_input_release_all();
     if (release != ESP_OK) {
         ESP_LOGW(TAG, "input not released: %s", esp_err_to_name(release));
+    }
+    if (keep_relative_mouse()) {
+        s_pending = false;
+        ESP_LOGI(TAG, "pointer type %s", s_names[type]);
+        return NULL;
     }
     if (!reconnect) {
         ESP_LOGI(TAG, "pointer type %s", s_names[type]);
@@ -124,4 +162,9 @@ void jetkvm_pointer_start(void)
         .get = rpc_get,
         .set = rpc_set,
     });
+}
+
+void jetkvm_pointer_usb_started(void)
+{
+    keep_relative_mouse();
 }

@@ -15,7 +15,7 @@ prefix = r'''
 #define ESP_LOGW(...) (++warnings)
 #define ESP_LOGI(...) ((void)0)
 typedef struct { int driver_enabled, hid_input_ready, desired_enabled; } jetkvm_usb_service_snapshot_t;
-static int audio_error, usb_error, starts, snapshots, warnings, continued;
+static int audio_error, usb_error, starts, snapshots, warnings, continued, pointer_checks;
 static int jetkvm_audio_init(void) { return audio_error; }
 static void usb_service_state_changed(void) {}
 static int jetkvm_usb_service_start(void (*callback)(void), void *ctx) {
@@ -31,6 +31,7 @@ static int jetkvm_hid_input_set_write_recovery_handler(void (*handler)(unsigned,
     (void)handler;(void)ctx;return 0;
 }
 static void webrtc_transport_keyboard_changed(void *ctx) { (void)ctx; }
+static void jetkvm_pointer_usb_started(void) { ++pointer_checks; }
 static int jetkvm_hid_input_set_keyboard_changed_handler(void (*handler)(void *), void *ctx) {
     (void)handler;(void)ctx;return 0;
 }
@@ -40,9 +41,9 @@ suffix = r'''
     ++continued;
 }
 int main(void) {
-    audio_error=1;startup();assert(continued==1 && starts==1 && snapshots==1 && warnings==1);
-    audio_error=0;usb_error=1;startup();assert(continued==2 && starts==2 && snapshots==1 && warnings==2);
-    usb_error=0;startup();assert(continued==3 && starts==3 && snapshots==2 && warnings==2);
+    audio_error=1;startup();assert(continued==1 && starts==1 && snapshots==1 && warnings==1 && pointer_checks==1);
+    audio_error=0;usb_error=1;startup();assert(continued==2 && starts==2 && snapshots==1 && warnings==2 && pointer_checks==1);
+    usb_error=0;startup();assert(continued==3 && starts==3 && snapshots==2 && warnings==2 && pointer_checks==2);
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

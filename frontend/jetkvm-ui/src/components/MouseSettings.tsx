@@ -227,9 +227,12 @@ export function MouseSettings() {
     );
   }
 
+  // The iPad mode clicks with the relative mouse, so it is not in use without it.
   const isSelected = (mode: MouseModeOption) =>
     mode.pointerType
-      ? mouseMode === "absolute" && pointerType === mode.pointerType
+      ? mouseMode === "absolute" &&
+        pointerType === mode.pointerType &&
+        (mode.pointerType !== "hybrid" || mice.relative)
       : mouseMode === "relative";
 
   // The pointer type first, then the mouse for the mode. A change to or from
