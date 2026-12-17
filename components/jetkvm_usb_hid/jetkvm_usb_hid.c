@@ -3509,7 +3509,11 @@ esp_err_t jetkvm_usb_hid_wheel_report(int8_t wheel_y, int8_t wheel_x)
 
 esp_err_t jetkvm_usb_hid_mouse_move(int8_t dx, int8_t dy)
 {
-    if (active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE)) {
+    /* iPadOS lets an iPad lock after a relative move of a few counts, which
+     * moves its pointer less than a point; the iPad mode moves the absolute
+     * mouse. */
+    if (active_function_enabled(HID_FUNCTION_RELATIVE_MOUSE) &&
+        !hybrid_active()) {
         portENTER_CRITICAL(&s_state_lock);
         const relative_mouse_report_t report = {
             .buttons = s_ctx.relative_buttons,

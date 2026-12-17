@@ -296,9 +296,9 @@ esp_err_t jetkvm_usb_hid_wheel_report(int8_t wheel_y, int8_t wheel_x);
 
 /*
  * Moves a mouse a little and keeps the buttons that its last input asked for:
- * the relative mouse by dx and dy when it is on, otherwise the absolute mouse
- * by 32 times dx and dy from its last position. Without a mouse, returns
- * ESP_ERR_NOT_SUPPORTED.
+ * the relative mouse by dx and dy when it is on and the pointer type is not
+ * the iPad mode, otherwise the absolute mouse by 32 times dx and dy from its
+ * last position. Without a mouse, returns ESP_ERR_NOT_SUPPORTED.
  */
 esp_err_t jetkvm_usb_hid_mouse_move(int8_t dx, int8_t dy);
 

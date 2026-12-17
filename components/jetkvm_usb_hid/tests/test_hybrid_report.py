@@ -113,6 +113,19 @@ static void the_wheel_goes_to_the_relative_mouse(void)
     expect_nothing_more();
 }
 
+static void the_jiggler_moves_the_absolute_mouse(void)
+{
+    start(true);
+    assert(jetkvm_usb_hid_absolute_mouse_report(1000, 1000, 1) == ESP_OK);
+    expect_absolute(0, 1000, 1000);
+    expect_relative(1, 0, 0, 0, 0);
+    assert(jetkvm_usb_hid_mouse_move(2, 3) == ESP_OK);
+    expect_absolute(0, 1064, 1096);
+    assert(jetkvm_usb_hid_mouse_move(-127, -127) == ESP_OK);
+    expect_absolute(0, 0, 0);
+    expect_nothing_more();
+}
+
 static void without_the_relative_mouse_the_absolute_mouse_clicks(void)
 {
     start(false);
@@ -129,6 +142,7 @@ int main(void)
     a_press_waits_for_its_position();
     a_release_that_timed_out_is_sent_again();
     the_wheel_goes_to_the_relative_mouse();
+    the_jiggler_moves_the_absolute_mouse();
     without_the_relative_mouse_the_absolute_mouse_clicks();
     return 0;
 }
