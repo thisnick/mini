@@ -135,6 +135,8 @@ typedef struct {
     /* While OS Services sends the video: how long OS Services may wait for
      * a still picture. */
     uint16_t settle_ms;
+    /* Of the whole frame, not a crop: also the lit part (lit_measured). */
+    bool lit_part;
 } jetkvm_video_screenshot_request_t;
 
 #define JETKVM_VIDEO_SCREENSHOT_COLD_START_MS 8000U
@@ -170,6 +172,14 @@ typedef struct {
     size_t jpeg_size;
     /* OS Services made the screenshot from its video. */
     bool guest;
+    /* With lit_part: the middle part of the screenshot outside of which it
+     * is black, as millionths of its width and height, 0 for a black
+     * picture. lit_exact when much of its edge towards the bars is lit, as
+     * the edge of a mirrored screen is. */
+    bool lit_measured;
+    uint32_t lit_width_ppm;
+    uint32_t lit_height_ppm;
+    bool lit_exact;
 } jetkvm_video_screenshot_t;
 
 /* Scales the next captured frame with the PPA and encodes it with the

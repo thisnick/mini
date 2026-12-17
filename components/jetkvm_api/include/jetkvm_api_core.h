@@ -153,8 +153,19 @@ void jetkvm_api_person_input_note(jetkvm_api_person_input_t *input,
 bool jetkvm_api_person_input_holds(const jetkvm_api_person_input_t *input,
                                    int64_t now_us);
 
+/* A part of a picture, as fractions of its width and height. */
+typedef struct {
+    double left;
+    double top;
+    double right;
+    double bottom;
+} jetkvm_api_area_t;
+
 /* The source picture, the part of it from its top left corner that the
- * whole-screen screenshot shows, and that screenshot, in pixels. */
+ * whole-screen screenshot shows, and that screenshot, in pixels. With
+ * has_target, the target takes the absolute position on its own screen,
+ * which fills `target` of the screenshot: a mirrored tablet between black
+ * bars. */
 typedef struct {
     int source_width;
     int source_height;
@@ -162,6 +173,8 @@ typedef struct {
     int shown_height;
     int view_width;
     int view_height;
+    bool has_target;
+    jetkvm_api_area_t target;
 } jetkvm_api_screen_t;
 
 typedef struct {
@@ -172,6 +185,9 @@ typedef struct {
     /* Position in the picture, 0 to 1, as millionths. */
     int pointer_x_ppm;
     int pointer_y_ppm;
+    /* On the bars around the target's screen. hid_x and hid_y are at the
+     * nearest edge of that screen. */
+    bool off_target;
 } jetkvm_api_point_t;
 
 /* A screenshot pixel as the center of its area in the absolute mouse range
@@ -200,6 +216,44 @@ void jetkvm_api_screen_view_area(const jetkvm_api_screen_t *screen,
 bool jetkvm_api_screen_region(const jetkvm_api_screen_t *screen,
                               const jetkvm_api_region_t *view,
                               jetkvm_api_region_t *source);
+
+/* The middle part of a picture outside of which it is black, as fractions
+ * of its width and height. exact: much of its edge towards the bars is lit,
+ * as a screen's edge is; the edge of a status bar on a black app is not. */
+typedef struct {
+    double width;
+    double height;
+    bool exact;
+} jetkvm_api_lit_part_t;
+
+/* What the pictures so far showed of the target's own screen. shape is its
+ * width by height, 0 while unknown. fresh: the picture may be of another
+ * screen. Start from JETKVM_API_SCREEN_SHAPE_NONE. */
+typedef struct {
+    double shape;
+    bool exact;
+    bool fresh;
+    bool has_last;
+    jetkvm_api_lit_part_t last;
+} jetkvm_api_screen_shape_t;
+
+#define JETKVM_API_SCREEN_SHAPE_NONE \
+    ((jetkvm_api_screen_shape_t){ .fresh = true })
+
+/* The state after one more picture of that aspect (width by height); lit is
+ * NULL for a black picture. Content inside the known screen says nothing,
+ * as an app can be black at its edges. The shape changes when a picture is
+ * lit outside of it, when the lit part is the same screen turned, and when
+ * a fresh picture shows another screen. Two pictures in a row have to agree,
+ * as a turn is animated: true when this one agreed with the one before. */
+bool jetkvm_api_screen_shape_next(jetkvm_api_screen_shape_t *state,
+                                  const jetkvm_api_lit_part_t *lit,
+                                  double aspect);
+
+/* The area that a screen of that shape fills, centered and as large as fits,
+ * in a picture of that aspect. The whole picture for shape 0. */
+void jetkvm_api_screen_area(double shape, double aspect,
+                            jetkvm_api_area_t *area);
 
 /* "x,y,width,height" as four integers. */
 bool jetkvm_api_region_parse(const char *text, jetkvm_api_region_t *region);

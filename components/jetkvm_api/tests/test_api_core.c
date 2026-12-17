@@ -261,6 +261,262 @@ static void test_screen_points(void)
     assert(point.hid_x == 32753 && point.hid_y == 32500);
 }
 
+static void test_screen_targets(void)
+{
+    jetkvm_api_screen_t screen = {
+        .source_width = 1280, .source_height = 720,
+        .shown_width = 1280, .shown_height = 720,
+        .view_width = 1280, .view_height = 720,
+        .has_target = true,
+    };
+    /* An 11 inch iPad fills columns 124 to 1155 of a 1280x720 picture. */
+    jetkvm_api_screen_area(2388.0 / 1668.0, 16.0 / 9.0, &screen.target);
+    jetkvm_api_point_t point;
+    assert(jetkvm_api_screen_point(&screen, 639, 359, &point));
+    assert(!point.off_target);
+    assert(point.hid_x > 16366 && point.hid_x < 16402);
+    assert(point.hid_y == 16360);
+    assert(point.screen_x == 639 && point.pointer_x_ppm == 499609);
+    assert(jetkvm_api_screen_point(&screen, 124, 0, &point));
+    assert(!point.off_target && point.hid_x < 40 && point.hid_y == 22);
+    assert(jetkvm_api_screen_point(&screen, 1155, 719, &point));
+    assert(!point.off_target && point.hid_x > 32727);
+    assert(jetkvm_api_screen_point(&screen, 112, 300, &point));
+    assert(!point.off_target && point.hid_x == 0);
+    assert(jetkvm_api_screen_point(&screen, 105, 300, &point));
+    assert(point.off_target && point.hid_x == 0);
+    assert(jetkvm_api_screen_point(&screen, 1250, 300, &point));
+    assert(point.off_target && point.hid_x == JETKVM_API_ABS_MOUSE_MAX);
+
+    /* Turned: bars above and below in a 4:3 picture. */
+    screen.view_width = 1024;
+    screen.view_height = 768;
+    jetkvm_api_screen_area(16.0 / 9.0, 4.0 / 3.0, &screen.target);
+    assert(jetkvm_api_screen_point(&screen, 512, 10, &point));
+    assert(point.off_target);
+    assert(jetkvm_api_screen_point(&screen, 512, 384, &point));
+    assert(!point.off_target && point.hid_y > 16366 && point.hid_y < 16420);
+}
+
+/* A picture 640 pixels wide, black around the lit part [x0, x1) by
+ * [y0, y1), as the screenshot measures it: the smaller bar counts. */
+static bool lit_span(const int *counts, int length, int cross, double *part)
+{
+    int bar = 0;
+    while (bar < length / 2 && !counts[bar] && !counts[length - 1 - bar]) {
+        bar++;
+    }
+    const int at[] = { bar, bar + 1, length - 1 - bar, length - 2 - bar };
+    int edge = 0;
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); ++i) {
+        if (at[i] >= 0 && at[i] < length && counts[at[i]] > edge) {
+            edge = counts[at[i]];
+        }
+    }
+    *part = 1.0 - 2.0 * bar / length;
+    return edge * 4 >= cross;
+}
+
+static bool picture(double aspect, int x0, int x1, int y0, int y1,
+                    jetkvm_api_lit_part_t *lit)
+{
+    enum { W = 640 };
+    const int height = (int)(W / aspect + 0.5);
+    static int columns[W];
+    static int rows[W];
+    for (int x = 0; x < W; ++x) {
+        columns[x] = x >= x0 && x < x1 ? y1 - y0 : 0;
+    }
+    for (int y = 0; y < height; ++y) {
+        rows[y] = y >= y0 && y < y1 ? x1 - x0 : 0;
+    }
+    const bool exact_across = lit_span(columns, W, height, &lit->width);
+    const bool exact_down = lit_span(rows, height, W, &lit->height);
+    if (lit->width <= 0.0 || lit->height <= 0.0) {
+        return false;
+    }
+    lit->exact = lit->width <= lit->height ? exact_across : exact_down;
+    return true;
+}
+
+#define HD (16.0 / 9.0)
+
+/* A mirrored screen of that shape, centered and as large as fits; `inset`
+ * leaves that much of it black at all four sides. */
+static jetkvm_api_lit_part_t mirrored(double shape, double aspect,
+                                      double inset)
+{
+    const double height = (double)(int)(640.0 / aspect + 0.5);
+    const double w = shape < aspect ? height * shape : 640.0;
+    const double h = shape < aspect ? height : 640.0 / shape;
+    const double x = (640.0 - w) / 2.0 + w * inset;
+    const double y = (height - h) / 2.0 + h * inset;
+    jetkvm_api_lit_part_t lit;
+    assert(picture(aspect, (int)(x + 0.5), (int)(640.0 - x + 0.5),
+                   (int)(y + 0.5), (int)(height - y + 0.5), &lit));
+    return lit;
+}
+
+/* A black app: nothing but a status bar, 2 % away from the sides. */
+static jetkvm_api_lit_part_t black_app(double shape)
+{
+    jetkvm_api_lit_part_t lit = mirrored(shape, HD, 0.02);
+    lit.height = 0.99;
+    lit.exact = false;
+    return lit;
+}
+
+static void see(jetkvm_api_screen_shape_t *state,
+                const jetkvm_api_lit_part_t *lit, double aspect, int times)
+{
+    for (int i = 0; i < times; ++i) {
+        jetkvm_api_screen_shape_next(state, lit, aspect);
+    }
+}
+
+static bool near(double a, double b, double within)
+{
+    return a - b <= within && b - a <= within;
+}
+
+static void expect_screen(const jetkvm_api_screen_shape_t *state,
+                          double shape, double aspect, double within)
+{
+    jetkvm_api_area_t found;
+    jetkvm_api_area_t expected;
+    jetkvm_api_screen_area(state->shape, aspect, &found);
+    jetkvm_api_screen_area(shape, aspect, &expected);
+    if (!near(found.left, expected.left, within) ||
+        !near(found.top, expected.top, within) ||
+        !near(found.right, expected.right, within) ||
+        !near(found.bottom, expected.bottom, within)) {
+        fprintf(stderr, "screen %f, expected %f in aspect %f\n",
+                state->shape, shape, aspect);
+        assert(false);
+    }
+}
+
+static void test_screen_shapes(void)
+{
+    const double sizes[] = {
+        4.0 / 3.0, 2388.0 / 1668.0, 2360.0 / 1640.0, 2266.0 / 1488.0,
+        2532.0 / 1170.0, 1.6, 20.0 / 9.0, 1.2, 1.0, 1.87,
+    };
+    const double pictures[] = { HD, 1.6, 4.0 / 3.0, 21.0 / 9.0 };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        for (size_t j = 0; j < sizeof(pictures) / sizeof(pictures[0]); ++j) {
+            const double shape = sizes[i];
+            const double aspect = pictures[j];
+            jetkvm_api_screen_shape_t state = JETKVM_API_SCREEN_SHAPE_NONE;
+            jetkvm_api_lit_part_t lit = mirrored(shape, aspect, 0.0);
+            see(&state, &lit, aspect, 2);
+            expect_screen(&state, shape, aspect, 0.005);
+            lit = mirrored(1.0 / shape, aspect, 0.0);
+            see(&state, &lit, aspect, 2);
+            expect_screen(&state, 1.0 / shape, aspect, 0.005);
+            lit = mirrored(shape, aspect, 0.0);
+            see(&state, &lit, aspect, 2);
+            expect_screen(&state, shape, aspect, 0.005);
+        }
+    }
+
+    jetkvm_api_screen_shape_t state = JETKVM_API_SCREEN_SHAPE_NONE;
+    jetkvm_api_lit_part_t lit = mirrored(0.75, HD, 0.0);
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 0.75, HD, 0.005);
+    lit = mirrored(4.0 / 3.0, HD, 0.0);
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 4.0 / 3.0, HD, 0.005);
+
+    /* An 11 inch iPad fills columns 124 to 1155 of a 1280x720 picture. */
+    state = JETKVM_API_SCREEN_SHAPE_NONE;
+    assert(picture(HD, 62, 578, 0, 360, &lit));
+    see(&state, &lit, HD, 2);
+    jetkvm_api_area_t area;
+    jetkvm_api_screen_area(state.shape, HD, &area);
+    assert(near(area.left, 124.0 / 1280.0, 0.001));
+
+    /* A black app does not shrink a known screen. */
+    const double known[] = { 1.43, 1.27 };
+    for (size_t i = 0; i < 2; ++i) {
+        state = JETKVM_API_SCREEN_SHAPE_NONE;
+        lit = mirrored(known[i], HD, 0.0);
+        see(&state, &lit, HD, 2);
+        lit = black_app(known[i]);
+        see(&state, &lit, HD, 60);
+        expect_screen(&state, known[i], HD, 0.005);
+    }
+
+    /* Nor does a photo with bars of its own. */
+    jetkvm_api_screen_shape_t seen = JETKVM_API_SCREEN_SHAPE_NONE;
+    lit = mirrored(1.43, HD, 0.0);
+    see(&seen, &lit, HD, 2);
+    const double photos[] = { 0.75, 1.1 };
+    for (size_t i = 0; i < 2; ++i) {
+        state = seen;
+        lit = mirrored(photos[i], HD, 0.0);
+        see(&state, &lit, HD, 60);
+        expect_screen(&state, 1.43, HD, 0.005);
+    }
+    state = seen;
+    assert(picture(HD, 270, 370, 100, 260, &lit));
+    see(&state, &lit, HD, 60);
+    expect_screen(&state, 1.43, HD, 0.005);
+
+    /* A turn while a black app is in front. */
+    state = seen;
+    lit = black_app(1.0 / 1.43);
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 1.0 / 1.43, HD, 0.005);
+
+    /* A black app first: the screen that fits, then the exact one. */
+    state = JETKVM_API_SCREEN_SHAPE_NONE;
+    lit = black_app(2388.0 / 1668.0);
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 2388.0 / 1668.0, HD, 0.02);
+    lit = mirrored(2388.0 / 1668.0, HD, 0.0);
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 2388.0 / 1668.0, HD, 0.002);
+
+    /* A wrong start is corrected by the first picture lit outside it. */
+    state = JETKVM_API_SCREEN_SHAPE_NONE;
+    lit = mirrored(0.75, HD, 0.0);
+    see(&state, &lit, HD, 2);
+    lit = mirrored(1.43, HD, 0.0);
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 1.43, HD, 0.005);
+
+    /* One picture of a turn's animation changes nothing. */
+    state = seen;
+    lit = mirrored(1.7, HD, 0.0);
+    see(&state, &lit, HD, 1);
+    expect_screen(&state, 1.43, HD, 0.005);
+
+    /* Another device after the signal came back. */
+    state = JETKVM_API_SCREEN_SHAPE_NONE;
+    lit = mirrored(1.6, HD, 0.0);
+    see(&state, &lit, HD, 2);
+    jetkvm_api_screen_shape_t other = state;
+    lit = mirrored(1.43, HD, 0.0);
+    see(&other, &lit, HD, 10);
+    expect_screen(&other, 1.6, HD, 0.005);
+    state.fresh = true;
+    state.has_last = false;
+    see(&state, &lit, HD, 2);
+    expect_screen(&state, 1.43, HD, 0.005);
+
+    /* Nothing known from a black picture or from content that fills no
+     * screen. */
+    state = JETKVM_API_SCREEN_SHAPE_NONE;
+    see(&state, NULL, HD, 2);
+    assert(picture(HD, 270, 370, 100, 260, &lit));
+    see(&state, &lit, HD, 2);
+    assert(state.shape == 0.0);
+    jetkvm_api_screen_area(state.shape, HD, &area);
+    assert(area.left == 0.0 && area.top == 0.0 && area.right == 1.0 &&
+           area.bottom == 1.0);
+}
+
 static void test_screen_regions(void)
 {
     const jetkvm_api_screen_t screen = {
@@ -749,6 +1005,8 @@ int main(void)
     test_method_roles();
     test_person_input_hold();
     test_screen_points();
+    test_screen_targets();
+    test_screen_shapes();
     test_screen_regions();
     test_screen_view_area();
     test_region_text();

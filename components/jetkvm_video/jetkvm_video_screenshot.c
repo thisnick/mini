@@ -64,6 +64,8 @@ static SemaphoreHandle_t s_frame_signal;
 /* Under s_call_mutex. */
 static ppa_client_handle_t s_ppa;
 static jpeg_encoder_handle_t s_jpeg;
+static uint16_t s_lit_columns[VIDEO_SCREENSHOT_LIT_COLUMNS];
+static uint16_t s_lit_lines[VIDEO_SCREENSHOT_LIT_LINES];
 
 bool video_screenshot_offer(const video_screenshot_frame_t *frame)
 {
@@ -401,6 +403,16 @@ static jetkvm_video_screenshot_result_t screenshot_finish(
     const video_screenshot_plan_t *plan, uint8_t *picture,
     uint32_t *quality)
 {
+    if (request->lit_part && request->crop_width == 0U) {
+        video_screenshot_lit_t lit;
+        video_screenshot_lit_part(picture, plan->width, plan->height,
+                                  plan->encode_width, s_lit_columns,
+                                  s_lit_lines, &lit);
+        screenshot->lit_measured = true;
+        screenshot->lit_width_ppm = lit.width_ppm;
+        screenshot->lit_height_ppm = lit.height_ppm;
+        screenshot->lit_exact = lit.exact;
+    }
     if (request->fingerprint_only) {
         screenshot->fingerprint = video_screenshot_fingerprint(
             picture, plan->width, plan->height, plan->encode_width);

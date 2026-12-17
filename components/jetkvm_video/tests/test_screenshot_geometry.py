@@ -221,14 +221,86 @@ static void test_jpeg_set_size(void)
     assert(video_screenshot_jpeg_set_size(no_soi, sizeof(no_soi), 2, 2) == 0);
 }
 
+/* A 1280x720 O_UYY_E_VYY picture, limited-range black with noise, with a
+ * grey part [x0, x1) by [y0, y1). */
+static uint8_t *lit_picture(unsigned x0, unsigned x1, unsigned y0,
+                            unsigned y1)
+{
+    enum { PW = 1280, PH = 720, LINE = PW * 3 / 2 };
+    uint8_t *p = malloc((size_t)LINE * PH);
+    for (unsigned y = 0; y < PH; y++) {
+        for (unsigned pair = 0; pair < PW / 2; pair++) {
+            uint8_t *b = p + (size_t)y * LINE + pair * 3;
+            const unsigned x = pair * 2;
+            const bool lit = x >= x0 && x < x1 && y >= y0 && y < y1;
+            b[0] = (uint8_t)(128 + (lit ? 0 : (int)((x + y) % 7) - 3));
+            b[1] = lit ? 120 : (uint8_t)(16 + (x + y) % 9);
+            b[2] = b[1];
+        }
+    }
+    return p;
+}
+
+static void test_lit_part(void)
+{
+    static uint16_t columns[VIDEO_SCREENSHOT_LIT_COLUMNS];
+    static uint16_t lines[VIDEO_SCREENSHOT_LIT_LINES];
+    video_screenshot_lit_t lit;
+
+    /* An 11 inch iPad mirrored into 1280x720: columns 124 to 1155. */
+    uint8_t *p = lit_picture(124, 1156, 0, 720);
+    assert(video_screenshot_lit_part(p, 1280, 720, 1280, columns, lines, &lit));
+    assert(lit.width_ppm == 806250 && lit.height_ppm == 1000000 && lit.exact);
+    free(p);
+
+    /* More black on one side is content: the smaller bar counts. */
+    p = lit_picture(124, 1000, 0, 720);
+    assert(video_screenshot_lit_part(p, 1280, 720, 1280, columns, lines, &lit));
+    assert(lit.width_ppm == 806250);
+    free(p);
+
+    /* A status bar alone is not an exact edge. */
+    p = lit_picture(150, 1130, 0, 20);
+    assert(video_screenshot_lit_part(p, 1280, 720, 1280, columns, lines, &lit));
+    assert(!lit.exact && lit.width_ppm == 765625);
+    free(p);
+
+    /* A dark blue that luma alone would call black is lit. */
+    p = lit_picture(0, 0, 0, 0);
+    p[(size_t)360 * 1920 + 300] = 200;
+    p[(size_t)360 * 1920 + 300 + 1] = 20;
+    assert(video_screenshot_lit_part(p, 1280, 720, 1280, columns, lines, &lit));
+    p[(size_t)360 * 1920 + 300] = 128;
+    assert(!video_screenshot_lit_part(p, 1280, 720, 1280, columns, lines,
+                                      &lit));
+    assert(lit.width_ppm == 0 && lit.height_ppm == 0);
+    free(p);
+
+    /* A picture with padding past its width, as the encoder wants. */
+    enum { NW = 1200, NH = 674, NEW = 1200 + 16 };
+    uint8_t *q = calloc((size_t)NEW * 3 / 2, NH);
+    for (unsigned y = 0; y < NH; y++) {
+        for (unsigned pair = 0; pair < NEW / 2; pair++) {
+            uint8_t *b = q + (size_t)y * NEW * 3 / 2 + pair * 3;
+            b[0] = 128;
+            b[1] = b[2] = pair * 2 >= NW ? 200 : 16;
+        }
+    }
+    assert(!video_screenshot_lit_part(q, NW, NH, NEW, columns, lines, &lit));
+    free(q);
+    assert(!video_screenshot_lit_part(NULL, 1282, 720, 1282, columns, lines,
+                                      &lit));
+}
+
 int main(void)
 {
     test_plan();
     test_pad();
     test_fingerprint();
     test_jpeg_set_size();
+    test_lit_part();
     puts("screenshot: fit to 1280x720 in eighths, even crops, MCU encode "
-         "size, edge padding, fingerprint, SOF0 size: PASS");
+         "size, edge padding, fingerprint, SOF0 size, lit part: PASS");
 }
 '''
 

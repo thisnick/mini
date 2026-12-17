@@ -234,3 +234,93 @@ static inline size_t video_screenshot_jpeg_set_size(uint8_t *jpeg,
     }
     return 0U;
 }
+
+/* HDMI black, with the noise of the capture: dimmer, and with less colour.
+ * Limited-range black is luma 16, full-range black 0. */
+#define VIDEO_SCREENSHOT_LIT_LUMA 32
+#define VIDEO_SCREENSHOT_LIT_CHROMA 16
+/* The lit part samples a pixel of each pair on every second line. */
+#define VIDEO_SCREENSHOT_LIT_COLUMNS (1280U / 2U)
+#define VIDEO_SCREENSHOT_LIT_LINES (720U / 2U)
+
+typedef struct {
+    uint32_t width_ppm;
+    uint32_t height_ppm;
+    bool exact;
+} video_screenshot_lit_t;
+
+/* The bars of a mirrored screen have one size on both sides, so the smaller
+ * one counts and more black on the other side is content. exact when a
+ * quarter of a line next to the bars is lit, as a screen's edge is. Returns
+ * the lit length. */
+static inline uint32_t video_screenshot_lit_span(const uint16_t *counts,
+                                                 uint32_t length,
+                                                 uint32_t cross, bool *exact)
+{
+    uint32_t bar = 0U;
+    while (bar < length / 2U && counts[bar] == 0U &&
+           counts[length - 1U - bar] == 0U) {
+        bar++;
+    }
+    const int32_t edge[] = {
+        (int32_t)bar, (int32_t)bar + 1, (int32_t)length - 1 - (int32_t)bar,
+        (int32_t)length - 2 - (int32_t)bar,
+    };
+    uint32_t most = 0U;
+    for (size_t i = 0U; i < sizeof(edge) / sizeof(edge[0]); i++) {
+        if (edge[i] >= 0 && edge[i] < (int32_t)length &&
+            counts[edge[i]] > most) {
+            most = counts[edge[i]];
+        }
+    }
+    *exact = most * 4U >= cross;
+    return length - 2U * bar;
+}
+
+/* The middle part of an O_UYY_E_VYY picture outside of which it is black,
+ * as millionths of its width and height. false when it is all black.
+ * columns and lines hold width / 2 and height / 2 counts. */
+static inline bool video_screenshot_lit_part(const uint8_t *pixels,
+                                             uint32_t width, uint32_t height,
+                                             uint32_t encode_width,
+                                             uint16_t *columns,
+                                             uint16_t *lines,
+                                             video_screenshot_lit_t *lit)
+{
+    *lit = (video_screenshot_lit_t){0};
+    const uint32_t across = width / 2U;
+    const uint32_t down = height / 2U;
+    if (across < 2U || down < 2U || across > VIDEO_SCREENSHOT_LIT_COLUMNS ||
+        down > VIDEO_SCREENSHOT_LIT_LINES) {
+        return false;
+    }
+    const size_t line = (size_t)encode_width * 3U / 2U;
+    memset(columns, 0, across * sizeof(columns[0]));
+    for (uint32_t row = 0U; row < down; row++) {
+        const uint8_t *bytes = pixels + (size_t)row * 2U * line;
+        uint16_t count = 0U;
+        for (uint32_t pair = 0U; pair < across; pair++, bytes += 3) {
+            const int chroma = (int)bytes[0] - 128;
+            if (bytes[1] > VIDEO_SCREENSHOT_LIT_LUMA ||
+                chroma > VIDEO_SCREENSHOT_LIT_CHROMA ||
+                chroma < -VIDEO_SCREENSHOT_LIT_CHROMA) {
+                columns[pair]++;
+                count++;
+            }
+        }
+        lines[row] = count;
+    }
+    bool exact_across = false;
+    bool exact_down = false;
+    const uint32_t lit_columns =
+        video_screenshot_lit_span(columns, across, down, &exact_across);
+    const uint32_t lit_lines =
+        video_screenshot_lit_span(lines, down, across, &exact_down);
+    if (lit_columns == 0U || lit_lines == 0U) {
+        return false;
+    }
+    lit->width_ppm = (uint32_t)((uint64_t)lit_columns * 1000000U / across);
+    lit->height_ppm = (uint32_t)((uint64_t)lit_lines * 1000000U / down);
+    lit->exact = lit->width_ppm <= lit->height_ppm ? exact_across : exact_down;
+    return true;
+}

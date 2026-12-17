@@ -429,6 +429,21 @@ bool jetkvm_api_person_input_holds(const jetkvm_api_person_input_t *input,
            now_us - input->last_us < JETKVM_API_PERSON_INPUT_HOLD_US;
 }
 
+/* Two columns of a 640 pixel sample, for the blur of a scaled edge. */
+#define SCREEN_BLUR 0.004
+/* How much of its screen a lit part has to fill to stand for it. A status
+ * bar ends some 2 % from the edge. */
+#define SCREEN_FILLED 0.95
+/* How far, as a fraction of the picture, a point can be outside the target's
+ * screen and still be on its edge: a screen known from a black app can be
+ * a little smaller than the real one. */
+#define SCREEN_TARGET_SLACK 0.01
+
+static double unit(double value)
+{
+    return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+}
+
 bool jetkvm_api_screen_point(const jetkvm_api_screen_t *screen, int x, int y,
                              jetkvm_api_point_t *point)
 {
@@ -449,6 +464,156 @@ bool jetkvm_api_screen_point(const jetkvm_api_screen_t *screen, int x, int y,
     point->screen_y = (int)(shown_y / span_y);
     point->pointer_x_ppm = (int)(shown_x * 1000000 / whole_x);
     point->pointer_y_ppm = (int)(shown_y * 1000000 / whole_y);
+    point->off_target = false;
+    if (screen->has_target) {
+        const jetkvm_api_area_t *target = &screen->target;
+        const double x_in = ((2.0 * x + 1.0) / span_x - target->left) /
+                            (target->right - target->left);
+        const double y_in = ((2.0 * y + 1.0) / span_y - target->top) /
+                            (target->bottom - target->top);
+        const double x_slack =
+            SCREEN_TARGET_SLACK / (target->right - target->left);
+        const double y_slack =
+            SCREEN_TARGET_SLACK / (target->bottom - target->top);
+        point->off_target = x_in < -x_slack || x_in > 1.0 + x_slack ||
+                            y_in < -y_slack || y_in > 1.0 + y_slack;
+        point->hid_x = (int)(unit(x_in) * JETKVM_API_ABS_MOUSE_MAX);
+        point->hid_y = (int)(unit(y_in) * JETKVM_API_ABS_MOUSE_MAX);
+    }
+    return true;
+}
+
+/* Common screens in landscape, for a lit part that is not exact, which is a
+ * little smaller than its screen. */
+static const double s_screens[] = {
+    4.0 / 3.0, 2388.0 / 1668.0, 2360.0 / 1640.0, 2420.0 / 1668.0,
+    2266.0 / 1488.0, 16.0 / 9.0, 2532.0 / 1170.0,
+};
+#define SCREEN_COUNT (sizeof(s_screens) / sizeof(s_screens[0]))
+
+static double magnitude(double value)
+{
+    return value < 0.0 ? -value : value;
+}
+
+void jetkvm_api_screen_area(double shape, double aspect,
+                            jetkvm_api_area_t *area)
+{
+    if (shape <= 0.0 || aspect <= 0.0) {
+        *area = (jetkvm_api_area_t){ 0.0, 0.0, 1.0, 1.0 };
+        return;
+    }
+    if (shape < aspect) {
+        const double bar = (1.0 - shape / aspect) / 2.0;
+        *area = (jetkvm_api_area_t){ bar, 0.0, 1.0 - bar, 1.0 };
+    } else {
+        const double bar = (1.0 - aspect / shape) / 2.0;
+        *area = (jetkvm_api_area_t){ 0.0, bar, 1.0, 1.0 - bar };
+    }
+}
+
+static bool shape_fits(const jetkvm_api_lit_part_t *lit, double shape,
+                       double aspect)
+{
+    jetkvm_api_area_t area;
+    jetkvm_api_screen_area(shape, aspect, &area);
+    return lit->width <= area.right - area.left + SCREEN_BLUR &&
+           lit->height <= area.bottom - area.top + SCREEN_BLUR;
+}
+
+static bool shape_filled(const jetkvm_api_lit_part_t *lit, double shape,
+                         double aspect)
+{
+    jetkvm_api_area_t area;
+    jetkvm_api_screen_area(shape, aspect, &area);
+    return shape_fits(lit, shape, aspect) &&
+           lit->width >= (area.right - area.left) * SCREEN_FILLED &&
+           lit->height >= (area.bottom - area.top) * SCREEN_FILLED;
+}
+
+/* The lit part reaches the picture's edge in one direction; one that does
+ * not is content. */
+static double lit_shape(const jetkvm_api_lit_part_t *lit, double aspect)
+{
+    if (lit->width < SCREEN_FILLED && lit->height < SCREEN_FILLED) {
+        return 0.0;
+    }
+    return lit->width <= lit->height ? lit->width * aspect
+                                     : aspect / lit->height;
+}
+
+static double shape_area(double shape, double aspect)
+{
+    const double wide = shape / aspect;
+    const double tall = aspect / shape;
+    return wide < tall ? wide : tall;
+}
+
+static double common_shape(const jetkvm_api_lit_part_t *lit, double aspect)
+{
+    double found = 0.0;
+    for (size_t i = 0; i <= 2U * SCREEN_COUNT; ++i) {
+        const double shape = i < SCREEN_COUNT ? 1.0 / s_screens[i] :
+                             i < 2U * SCREEN_COUNT ?
+                                 s_screens[i - SCREEN_COUNT] : aspect;
+        if (shape_filled(lit, shape, aspect) &&
+            (found == 0.0 ||
+             shape_area(shape, aspect) < shape_area(found, aspect))) {
+            found = shape;
+        }
+    }
+    return found;
+}
+
+static bool lit_similar(const jetkvm_api_lit_part_t *a,
+                        const jetkvm_api_lit_part_t *b)
+{
+    return magnitude(a->width - b->width) <= SCREEN_BLUR &&
+           magnitude(a->height - b->height) <= SCREEN_BLUR;
+}
+
+bool jetkvm_api_screen_shape_next(jetkvm_api_screen_shape_t *state,
+                                  const jetkvm_api_lit_part_t *lit,
+                                  double aspect)
+{
+    jetkvm_api_screen_shape_t next = *state;
+    next.has_last = lit != NULL;
+    next.last = lit ? *lit : (jetkvm_api_lit_part_t){ 0 };
+    if (!lit || !state->has_last || !lit_similar(lit, &state->last)) {
+        *state = next;
+        return false;
+    }
+    const double own = lit_shape(lit, aspect);
+    if (own == 0.0) {
+        *state = next;
+        return true;
+    }
+    const bool exact = lit->exact && state->last.exact;
+    const double found = exact ? own : common_shape(lit, aspect);
+    double adopt = 0.0;
+    bool adopt_exact = exact;
+    if (state->shape == 0.0) {
+        adopt = found;
+    } else if (shape_filled(lit, state->shape, aspect)) {
+        if (exact && !state->exact) {
+            adopt = own;
+        } else {
+            next.fresh = false;
+        }
+    } else if (shape_filled(lit, 1.0 / state->shape, aspect)) {
+        adopt = 1.0 / state->shape;
+        adopt_exact = state->exact;
+    } else if (!shape_fits(lit, state->shape, aspect)) {
+        adopt = found != 0.0 ? found : own;
+    } else if (state->fresh && exact) {
+        adopt = own;
+    }
+    if (adopt != 0.0) {
+        next.shape = adopt;
+        next.exact = adopt_exact;
+        next.fresh = false;
+    }
+    *state = next;
     return true;
 }
 

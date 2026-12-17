@@ -30,6 +30,12 @@
 #define MCP_MAX_TYPE_TEXT 2000U
 #define MCP_DRAG_STEPS 12
 #define MCP_RELEASE_ATTEMPTS 10
+/* Pictures that look for the iPad's screen before a pointer tool, until two
+ * in a row agree. */
+#define MCP_SCREEN_PROBES 3
+/* After this without a picture, the cable can have another device; so can
+ * it after the source changed its size. */
+#define MCP_SCREEN_STALE_US (60LL * 1000000LL)
 /* A multiple of 3, so every chunk but the last has no padding. */
 #define MCP_BASE64_INPUT_BYTES 3072U
 
@@ -69,6 +75,8 @@ typedef struct {
     api_call_t *call;
     const cJSON *args;
     tool_result_t *result;
+    /* The pointer type is the iPad mode (pointer_view()). */
+    bool ipad;
 } tool_run_t;
 
 typedef bool (*tool_fn)(tool_run_t *run);
@@ -223,6 +231,59 @@ static bool call_method(tool_run_t *run, const char *method, cJSON *params,
     return true;
 }
 
+/* The iPad takes the absolute position on its own screen, which a mirrored
+ * picture shows between black bars: what the whole-frame pictures so far
+ * showed of that screen. One API call runs at a time. */
+static jetkvm_api_screen_shape_t s_screen_shape = JETKVM_API_SCREEN_SHAPE_NONE;
+static uint16_t s_screen_width;
+static uint16_t s_screen_height;
+static uint16_t s_screen_source_width;
+static uint16_t s_screen_source_height;
+static int64_t s_screen_seen_us;
+/* The last picture agreed with the one before it. */
+static bool s_screen_steady;
+
+static void note_screen(const jetkvm_video_screenshot_t *shot)
+{
+    s_screen_steady = false;
+    if (!shot->lit_measured || shot->width == 0U || shot->height == 0U) {
+        return;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    if (shot->width != s_screen_width || shot->height != s_screen_height) {
+        s_screen_shape = JETKVM_API_SCREEN_SHAPE_NONE;
+        s_screen_width = shot->width;
+        s_screen_height = shot->height;
+    } else if (now_us - s_screen_seen_us > MCP_SCREEN_STALE_US ||
+               shot->source_width != s_screen_source_width ||
+               shot->source_height != s_screen_source_height) {
+        s_screen_shape.fresh = true;
+        s_screen_shape.has_last = false;
+    }
+    s_screen_seen_us = now_us;
+    s_screen_source_width = shot->source_width;
+    s_screen_source_height = shot->source_height;
+    const jetkvm_api_lit_part_t lit = {
+        .width = shot->lit_width_ppm / 1e6,
+        .height = shot->lit_height_ppm / 1e6,
+        .exact = shot->lit_exact,
+    };
+    s_screen_steady = jetkvm_api_screen_shape_next(
+        &s_screen_shape, shot->lit_width_ppm != 0U ? &lit : NULL,
+        (double)shot->width / shot->height);
+}
+
+static const char *whole_screenshot(jetkvm_video_screenshot_request_t request,
+                                    jetkvm_video_screenshot_t *screenshot)
+{
+    request.lit_part = true;
+    const char *reason = api_screenshot(&request, screenshot);
+    if (!reason) {
+        note_screen(screenshot);
+    }
+    return reason;
+}
+
 static bool screen_view(tool_run_t *run, jetkvm_api_screen_t *screen)
 {
     const jetkvm_video_screenshot_request_t probe = {
@@ -250,6 +311,66 @@ typedef struct {
     jetkvm_api_point_t at;
 } tool_point_t;
 
+static bool ipad_mode(tool_run_t *run)
+{
+    cJSON *type = NULL;
+    char error[160];
+    if (!call_method(run, "getPointerType", NULL, false, &type, error,
+                     sizeof(error))) {
+        return false;
+    }
+    const bool hybrid = cJSON_IsString(type) &&
+                        strcmp(type->valuestring, "hybrid") == 0;
+    cJSON_Delete(type);
+    return hybrid;
+}
+
+static bool screen_known(const jetkvm_api_screen_t *screen)
+{
+    return s_screen_shape.shape != 0.0 &&
+           s_screen_width == screen->view_width &&
+           s_screen_height == screen->view_height;
+}
+
+/* The screen for a pointer tool: in the iPad mode, with the iPad's own
+ * screen as the target. */
+static bool pointer_view(tool_run_t *run, jetkvm_api_screen_t *screen)
+{
+    if (!screen_view(run, screen)) {
+        return false;
+    }
+    run->ipad = ipad_mode(run);
+    if (!run->ipad) {
+        return true;
+    }
+    /* The screen can have turned, or another app can have another shape,
+     * since the last screenshot. */
+    bool steady = false;
+    for (int probe = 0; probe < MCP_SCREEN_PROBES && !steady; ++probe) {
+        if (probe > 0) {
+            api_delay_ms(MCP_SETTLE_INTERVAL_MS);
+        }
+        const jetkvm_video_screenshot_request_t request = {
+            .fingerprint_only = true,
+        };
+        jetkvm_video_screenshot_t shot = { 0 };
+        const char *reason = whole_screenshot(request, &shot);
+        jetkvm_video_screenshot_free(&shot);
+        if (reason) {
+            break;
+        }
+        steady = s_screen_steady;
+    }
+    if (screen_known(screen)) {
+        screen->has_target = true;
+        jetkvm_api_screen_area(s_screen_shape.shape,
+                               (double)screen->view_width /
+                                   screen->view_height,
+                               &screen->target);
+    }
+    return true;
+}
+
 static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
                       const char *x_name, const char *y_name,
                       tool_point_t *point)
@@ -262,6 +383,17 @@ static bool arg_point(tool_run_t *run, const jetkvm_api_screen_t *screen,
         return fail(run, "the point %d,%d is outside the %dx%d screenshot",
                     point->x, point->y, screen->view_width,
                     screen->view_height);
+    }
+    if (point->at.off_target) {
+        const jetkvm_api_area_t *target = &screen->target;
+        return fail(run, "the point %d,%d is on the black bars around the "
+                         "iPad's screen, which fills %d,%d to %d,%d of the "
+                         "screenshot",
+                    point->x, point->y,
+                    (int)(target->left * screen->view_width + 0.5),
+                    (int)(target->top * screen->view_height + 0.5),
+                    (int)(target->right * screen->view_width + 0.5) - 1,
+                    (int)(target->bottom * screen->view_height + 0.5) - 1);
     }
     return true;
 }
@@ -277,7 +409,7 @@ static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
     };
     const int64_t deadline = esp_timer_get_time() + MCP_SETTLE_TIMEOUT_US;
     for (;;) {
-        const char *reason = api_screenshot(&probe, screenshot);
+        const char *reason = whole_screenshot(probe, screenshot);
         if (reason || screenshot->jpeg) {
             return reason;
         }
@@ -289,7 +421,7 @@ static const char *settled_screenshot(jetkvm_video_screenshot_t *screenshot)
         api_delay_ms(MCP_SETTLE_INTERVAL_MS);
     }
     const jetkvm_video_screenshot_request_t whole = { 0 };
-    return api_screenshot(&whole, screenshot);
+    return whole_screenshot(whole, screenshot);
 }
 
 static bool after_action(tool_run_t *run, const char *format, ...)
@@ -340,7 +472,9 @@ static bool abs_mouse(tool_run_t *run, int x, int y, uint8_t buttons)
     return send_event(run, &event);
 }
 
-static bool pointer(tool_run_t *run, int x, int y)
+/* buttons: the tool presses a button or turns the wheel, which the iPad mode
+ * does with the relative mouse. */
+static bool pointer(tool_run_t *run, int x, int y, bool buttons)
 {
     if (!input_allowed(run)) {
         return false;
@@ -353,11 +487,19 @@ static bool pointer(tool_run_t *run, int x, int y)
     }
     bool absolute = cJSON_IsTrue(
         cJSON_GetObjectItemCaseSensitive(devices, "absolute_mouse"));
+    bool relative = cJSON_IsTrue(
+        cJSON_GetObjectItemCaseSensitive(devices, "relative_mouse"));
     cJSON_Delete(devices);
     if (!absolute) {
         return fail(run, "the pointer needs the absolute mouse, and it is "
                          "off. A person can turn it on in the USB device "
                          "settings of the JetKVM");
+    }
+    if (buttons && run->ipad && !relative) {
+        return fail(run, "the iPad mode clicks and scrolls with the relative "
+                         "mouse, and it is off. A person can choose the iPad "
+                         "mode again in the mouse settings of the JetKVM, "
+                         "which turns it on");
     }
     return abs_mouse(run, x, y, 0);
 }
@@ -391,7 +533,7 @@ static bool tool_click(tool_run_t *run)
     static const uint8_t masks[] = { 1, 2, 4 };
     jetkvm_api_screen_t screen;
     tool_point_t at;
-    if (!screen_view(run, &screen) ||
+    if (!pointer_view(run, &screen) ||
         !arg_point(run, &screen, "x", "y", &at)) {
         return false;
     }
@@ -417,7 +559,7 @@ static bool tool_click(tool_run_t *run)
     }
     api_report_activity(run->call, action, &at.at, true, NULL);
 
-    if (!pointer(run, at.at.hid_x, at.at.hid_y)) {
+    if (!pointer(run, at.at.hid_x, at.at.hid_y, true)) {
         return false;
     }
     api_delay_ms(30);
@@ -445,7 +587,7 @@ static bool tool_move(tool_run_t *run)
 {
     jetkvm_api_screen_t screen;
     tool_point_t at;
-    if (!screen_view(run, &screen) ||
+    if (!pointer_view(run, &screen) ||
         !arg_point(run, &screen, "x", "y", &at)) {
         return false;
     }
@@ -453,7 +595,7 @@ static bool tool_move(tool_run_t *run)
     snprintf(action, sizeof(action), "Moved the pointer to %d, %d",
              at.at.screen_x, at.at.screen_y);
     api_report_activity(run->call, action, &at.at, false, NULL);
-    if (!pointer(run, at.at.hid_x, at.at.hid_y)) {
+    if (!pointer(run, at.at.hid_x, at.at.hid_y, false)) {
         return false;
     }
     return after_action(run, "Moved the pointer to %d,%d.", at.x, at.y);
@@ -464,7 +606,7 @@ static bool tool_drag(tool_run_t *run)
     jetkvm_api_screen_t screen;
     tool_point_t from;
     tool_point_t to;
-    if (!screen_view(run, &screen) ||
+    if (!pointer_view(run, &screen) ||
         !arg_point(run, &screen, "from_x", "from_y", &from) ||
         !arg_point(run, &screen, "to_x", "to_y", &to)) {
         return false;
@@ -473,7 +615,7 @@ static bool tool_drag(tool_run_t *run)
     snprintf(action, sizeof(action), "Dragged from %d, %d", from.at.screen_x,
              from.at.screen_y);
     api_report_activity(run->call, action, &from.at, true, NULL);
-    if (!pointer(run, from.at.hid_x, from.at.hid_y)) {
+    if (!pointer(run, from.at.hid_x, from.at.hid_y, true)) {
         return false;
     }
     api_delay_ms(40);
@@ -516,7 +658,7 @@ static bool tool_scroll(tool_run_t *run)
 {
     jetkvm_api_screen_t screen;
     tool_point_t at;
-    if (!screen_view(run, &screen) ||
+    if (!pointer_view(run, &screen) ||
         !arg_point(run, &screen, "x", "y", &at)) {
         return false;
     }
@@ -543,7 +685,7 @@ static bool tool_scroll(tool_run_t *run)
     char action[32];
     snprintf(action, sizeof(action), "Scrolled %s", direction);
     api_report_activity(run->call, action, &at.at, false, NULL);
-    if (!pointer(run, at.at.hid_x, at.at.hid_y)) {
+    if (!pointer(run, at.at.hid_x, at.at.hid_y, true)) {
         return false;
     }
     api_delay_ms(30);
@@ -933,7 +1075,7 @@ static bool tool_terminal(tool_run_t *run)
 static bool tool_screenshot(tool_run_t *run)
 {
     const jetkvm_video_screenshot_request_t whole = { 0 };
-    const char *reason = api_screenshot(&whole, &run->result->screenshot);
+    const char *reason = whole_screenshot(whole, &run->result->screenshot);
     if (reason) {
         return fail(run, "%s", reason);
     }
