@@ -19,13 +19,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "jetkvm_hid_input.h"
-#include "jetkvm_usb_hid.h"
 
 #define JIGGLER_TASK_NAME "jetkvm_jiggler"
 #define JIGGLER_TASK_STACK_SIZE 4096U
 #define JIGGLER_TASK_PRIORITY 2U
 #define JIGGLER_POLL_MS 100U
-#define JIGGLER_RESUME_WAIT_MS 250U
 
 static const char *TAG = "jetkvm_jiggler";
 static portMUX_TYPE s_jiggler_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -36,28 +34,6 @@ static int8_t random_delta(void)
 {
     int8_t value = (int8_t)(esp_random() % 3U + 1U);
     return (esp_random() & 1U) != 0U ? value : (int8_t)-value;
-}
-
-/*
- * An iPad that has slept keeps its USB link suspended when its screen comes
- * on again, and takes no input until a device wakes the link. In the iPad
- * mode the jiggler wakes it, which does not turn on the screen of an iPad
- * that still sleeps, and gives the iPad a moment to resume the link.
- */
-static void wake_suspended_ipad(void)
-{
-    if (jetkvm_usb_hid_get_pointer_type() != JETKVM_USB_HID_POINTER_HYBRID ||
-        jetkvm_hid_input_wake_host(NULL) != JETKVM_USB_WAKE_SUCCEEDED) {
-        return;
-    }
-    for (uint32_t waited_ms = 0U; waited_ms < JIGGLER_RESUME_WAIT_MS;
-         waited_ms += 10U) {
-        jetkvm_usb_hid_state_t usb = {0};
-        if (jetkvm_usb_hid_get_state(&usb) != ESP_OK || !usb.suspended) {
-            return;
-        }
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
 }
 
 static void jiggler_task(void *ctx)
@@ -129,7 +105,6 @@ static void jiggler_task(void *ctx)
                     monotonic_now - last_input_us >= inactivity_us) {
                     int8_t dx = random_delta();
                     int8_t dy = random_delta();
-                    wake_suspended_ipad();
                     esp_err_t error =
                         jetkvm_hid_input_submit_local_mouse_move(dx, dy);
                     if (error == ESP_OK) {

@@ -36,6 +36,8 @@
 #define AUTO_RELEASE_SLOTS JETKVM_USB_HID_KEY_COUNT
 #define RELEASE_IMMEDIATE_ATTEMPTS 2U
 #define RELEASE_RETRY_INTERVAL_MS 100U
+/* How long input waits for an iPad to resume the link it woke. */
+#define IPAD_RESUME_WAIT_MS 250U
 #define MACRO_QUEUE_LENGTH 1U
 #define MACRO_EVENT_MASK (JETKVM_HID_INPUT_MACRO_EVENT_COUNT - 1U)
 #define TYPE_PRESS_DELAY_MS 20U
@@ -906,12 +908,46 @@ static bool retry_is_live(const input_command_t *command,
     return true;
 }
 
+/*
+ * An iPad that has slept sometimes keeps its USB link suspended when its
+ * screen comes on again, and takes no input until a device wakes the link.
+ * In the iPad mode a report that the suspended link refused wakes the link,
+ * which does not by itself turn on the screen of a sleeping iPad, and waits
+ * a moment for the iPad to resume it. Returns whether the link resumed.
+ */
+static bool wake_suspended_ipad(void)
+{
+    if (jetkvm_usb_hid_get_pointer_type() != JETKVM_USB_HID_POINTER_HYBRID ||
+        jetkvm_hid_input_wake_host(NULL) != JETKVM_USB_WAKE_SUCCEEDED) {
+        return false;
+    }
+    for (uint32_t waited_ms = 0U;; waited_ms += 10U) {
+        jetkvm_usb_hid_state_t usb = {0};
+        if (jetkvm_usb_hid_get_state(&usb) != ESP_OK) {
+            return false;
+        }
+        if (!usb.suspended) {
+            return usb.mounted;
+        }
+        if (waited_ms >= IPAD_RESUME_WAIT_MS) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
 static esp_err_t submit_usb_command_with_retry(
     const input_command_t *command, retry_liveness_t liveness)
 {
     esp_err_t error = submit_usb_command(command);
     bool retryable_type = command->type != COMMAND_WHEEL;
     bool may_retry = retry_is_live(command, liveness);
+    /* Input wakes the iPad's link; a cleanup report does not. */
+    if (error == ESP_ERR_INVALID_STATE && may_retry &&
+        (liveness != RETRY_ALWAYS || command->local) &&
+        wake_suspended_ipad()) {
+        error = submit_usb_command(command);
+    }
     /* Upstream writes keyboard reports with a 100 ms deadline (hidWriteTimeout)
      * so a burst that outruns the host's interrupt polling is queued, not
      * dropped, and only a host that stops polling for the whole deadline

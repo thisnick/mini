@@ -53,6 +53,13 @@ typedef struct {
     bool emulation_enabled;
 } jetkvm_usb_hid_configuration_snapshot_t;
 
+typedef enum {
+    JETKVM_USB_HID_POINTER_MOUSE,
+    JETKVM_USB_HID_POINTER_PEN,
+    JETKVM_USB_HID_POINTER_HYBRID,
+} jetkvm_usb_hid_pointer_type_t;
+
+jetkvm_usb_hid_pointer_type_t jetkvm_usb_hid_get_pointer_type(void);
 esp_err_t jetkvm_usb_hid_get_state(jetkvm_usb_hid_state_t *state);
 bool jetkvm_usb_hid_bus_events_waiting(void);
 esp_err_t jetkvm_usb_hid_get_configuration_snapshot(

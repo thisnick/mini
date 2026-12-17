@@ -18,6 +18,9 @@ unsigned fake_usb_release_all_count(void);
 void fake_usb_set_state(jetkvm_usb_hid_state_t state);
 void fake_usb_set_wake_result(esp_err_t result);
 unsigned fake_usb_wake_call_count(void);
+/* Whether a wake that succeeds resumes the link, as a host does. */
+void fake_usb_set_wake_resumes(bool resumes);
+void fake_usb_set_pointer_type(jetkvm_usb_hid_pointer_type_t type);
 void fake_usb_emit_led(uint8_t leds);
 /* What jetkvm_usb_hid_keypress() returns; ESP_OK sends the report. */
 void fake_usb_set_keypress_result(esp_err_t result);

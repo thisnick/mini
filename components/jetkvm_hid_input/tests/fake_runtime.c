@@ -383,6 +383,9 @@ static jetkvm_usb_hid_state_t s_usb_state = {
 };
 static esp_err_t s_wake_result = ESP_OK;
 static unsigned s_wake_call_count;
+static bool s_wake_resumes;
+static jetkvm_usb_hid_pointer_type_t s_pointer_type =
+    JETKVM_USB_HID_POINTER_MOUSE;
 static fake_keyboard_report_t s_reports[MAX_REPORTS];
 static size_t s_report_count;
 static unsigned s_release_all_count;
@@ -463,6 +466,28 @@ unsigned fake_usb_wake_call_count(void)
     return count;
 }
 
+void fake_usb_set_wake_resumes(bool resumes)
+{
+    pthread_mutex_lock(&s_usb_lock);
+    s_wake_resumes = resumes;
+    pthread_mutex_unlock(&s_usb_lock);
+}
+
+void fake_usb_set_pointer_type(jetkvm_usb_hid_pointer_type_t type)
+{
+    pthread_mutex_lock(&s_usb_lock);
+    s_pointer_type = type;
+    pthread_mutex_unlock(&s_usb_lock);
+}
+
+jetkvm_usb_hid_pointer_type_t jetkvm_usb_hid_get_pointer_type(void)
+{
+    pthread_mutex_lock(&s_usb_lock);
+    jetkvm_usb_hid_pointer_type_t type = s_pointer_type;
+    pthread_mutex_unlock(&s_usb_lock);
+    return type;
+}
+
 void fake_usb_emit_led(uint8_t leds)
 {
     pthread_mutex_lock(&s_usb_lock);
@@ -511,6 +536,11 @@ esp_err_t jetkvm_usb_hid_remote_wakeup(void)
     pthread_mutex_lock(&s_usb_lock);
     s_wake_call_count++;
     esp_err_t result = s_wake_result;
+    if (result == ESP_OK && s_wake_resumes) {
+        s_usb_state.suspended = false;
+        s_usb_state.remote_wakeup_enabled = false;
+        s_usb_state.resume_count++;
+    }
     pthread_mutex_unlock(&s_usb_lock);
     return result;
 }

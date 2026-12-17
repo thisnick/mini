@@ -1108,6 +1108,52 @@ static void test_usb_state_and_wake_adapter(void)
     fake_usb_set_state(usb_state(true, true, true, false, false));
 }
 
+/* An iPad that keeps its link suspended takes a key once the KVM wakes the
+ * link. Another pointer type, or a link the host does not let the KVM wake,
+ * gets no wake. */
+static void test_ipad_mode_wakes_a_suspended_link(void)
+{
+    jetkvm_hidrpc_event_t key = {
+        .type = JETKVM_HIDRPC_EVENT_KEYBOARD_REPORT,
+        .data.keyboard = {.keys = {0x04U}},
+    };
+    jetkvm_hidrpc_event_t release = {
+        .type = JETKVM_HIDRPC_EVENT_KEYBOARD_REPORT,
+    };
+    unsigned wakes = fake_usb_wake_call_count();
+    fake_usb_reset_log();
+    fake_usb_set_wake_resumes(true);
+
+    fake_usb_set_state(usb_state(true, true, true, true, true));
+    assert(jetkvm_hid_input_submit_local_event(&key) ==
+           JETKVM_HID_INPUT_SUBMIT_ACCEPTED);
+    assert(!wait_for_reports(1U, 50U));
+    assert(fake_usb_wake_call_count() == wakes);
+
+    fake_usb_set_pointer_type(JETKVM_USB_HID_POINTER_HYBRID);
+    fake_usb_set_state(usb_state(true, true, true, true, false));
+    assert(jetkvm_hid_input_submit_local_event(&key) ==
+           JETKVM_HID_INPUT_SUBMIT_ACCEPTED);
+    assert(!wait_for_reports(1U, 50U));
+    assert(fake_usb_wake_call_count() == wakes);
+
+    fake_usb_set_state(usb_state(true, true, true, true, true));
+    assert(jetkvm_hid_input_submit_local_event(&key) ==
+           JETKVM_HID_INPUT_SUBMIT_ACCEPTED);
+    assert(wait_for_reports(1U, 100U));
+    assert(fake_usb_report_at(0U).keys[0] == 0x04U);
+    assert(fake_usb_wake_call_count() == wakes + 1U);
+    assert(jetkvm_hid_input_submit_local_event(&release) ==
+           JETKVM_HID_INPUT_SUBMIT_ACCEPTED);
+    assert(wait_for_reports(2U, 100U));
+    assert(fake_usb_report_at(1U).keys[0] == 0U);
+    assert(fake_usb_wake_call_count() == wakes + 1U);
+
+    fake_usb_set_pointer_type(JETKVM_USB_HID_POINTER_MOUSE);
+    fake_usb_set_wake_resumes(false);
+    fake_usb_set_state(usb_state(true, true, true, false, false));
+}
+
 static void test_unreliable_movement_buttons(void)
 {
     for (unsigned relative = 0; relative < 2; ++relative) {
@@ -2091,6 +2137,7 @@ int main(void)
     test_local_macro_does_not_interrupt_browser_macro();
     test_local_macro_replacement();
     test_local_events_without_live_generation();
+    test_ipad_mode_wakes_a_suspended_link();
     test_macro_busy_and_local_key_cancel();
     test_token_macro_reports_how_it_ended();
     test_generation_change_cancels_local_macro();
